@@ -155,13 +155,13 @@ def test_load_env_reads_dotenv_file(tmp_path: Path, monkeypatch: Any) -> None:
     assert os.environ.get("NOTION_TOKEN") == "dummy-token"
 
 
-def test_upload_png_runs_create_send_complete() -> None:
-    """上传 PNG 走 create → send(文件) → complete 三步。"""
+def test_upload_png_runs_create_and_send_only() -> None:
+    """单分片上传只需 create → send；send 后状态已是 uploaded，不能再调 complete。"""
     client = FakeClient()
     pace, _ = _peaceful_pace()
 
     upload_id = upload_png(client, b"\x89PNG....", "heatmap.png", pace)
 
     assert upload_id == "upload_1"
-    assert [item["stage"] for item in client.uploads] == ["create", "send", "complete"]
+    assert [item["stage"] for item in client.uploads] == ["create", "send"]
     assert client.uploads[1]["kwargs"]["file"] == ("heatmap.png", b"\x89PNG....", "image/png")

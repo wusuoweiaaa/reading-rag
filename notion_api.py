@@ -141,6 +141,9 @@ def create_page_with_blocks(
 def upload_png(client: Client, png: bytes, filename: str, pace: Pace) -> str:
     """上传 PNG 到 Notion file upload，返回可用于 image block 的 file upload id。
 
+    单分片上传：send 之后状态就是 uploaded，不需要也不能再调 complete
+    （complete 只用于分片上传，对已 uploaded 的 id 调用会 400）。
+
     Args:
         client: Notion 客户端。
         png: PNG 文件字节。
@@ -154,7 +157,5 @@ def upload_png(client: Client, png: bytes, filename: str, pace: Pace) -> str:
     upload_id = upload["id"]
     pace.wait()
     client.file_uploads.send(upload_id, file=(filename, png, "image/png"))
-    pace.wait()
-    client.file_uploads.complete(upload_id)
     pace.wait()
     return upload_id

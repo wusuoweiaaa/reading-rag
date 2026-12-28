@@ -276,7 +276,7 @@ def test_publish_stats_uploads_heatmap_and_updates_page(tmp_path: Path) -> None:
     result = publish_stats(client, _dataset(), make_stats(), options, state)
 
     assert result == "updated"
-    assert [item["stage"] for item in client.uploads] == ["create", "send", "complete"]
+    assert [item["stage"] for item in client.uploads] == ["create", "send"]
     sent_file = client.uploads[1]["kwargs"]["file"]
     assert sent_file[0] == "reading-heatmap.png"
     assert sent_file[1].startswith(b"\x89PNG")
