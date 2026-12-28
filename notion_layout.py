@@ -1,0 +1,680 @@
+"""Notion 页面布局与渲染（纯函数，方便测试）。
+
+- 书籍 Database 的属性 schema 与页面 properties
+- 书页面正文：按章 Toggle 的划线/想法
+- 阅读统计页：概览 + 年度时长 + 热力图 PNG（标准库手写 PNG，不引入图像库依赖）
+
+改页面结构只需改 notion_layout.json（或 DEFAULT_LAYOUT），不用动发布逻辑。
+"""
+
+import hashlib
+import json
+import struct
+import zlib
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+RICH_TEXT_LIMIT = 2000
+CST = timezone(timedelta(hours=8))
+NO_CHAPTER = "no-chapter"
+
+# 热力图配色：等级 0-4（无阅读 / <15 分钟 / <30 分钟 / <60 分钟 / >=60 分钟）
+HEATMAP_COLORS: list[tuple[int, int, int]] = [
+    (235, 237, 240),
+    (155, 233, 168),
+    (64, 196, 99),
+    (48, 161, 78),
+    (33, 110, 57),
+]
+HEATMAP_CELL = 12
+HEATMAP_GAP = 3
+HEATMAP_PADDING = 6
+
+DEFAULT_LAYOUT: dict[str, Any] = {
+    "databaseTitle": "微信读书笔记",
+    "statsPageTitle": "阅读统计",
+    "properties": {
+        "title": "书名",
+        "author": "作者",
+        "categories": "分类",
+        "progress": "阅读进度",
+        "highlightCount": "划线数",
+        "thoughtCount": "想法数",
+        "lastNoteTime": "最近笔记时间",
+    },
+    "showCover": True,
+    "showTimestamps": False,
+    "chapterChunkSize": 90,
+    "heatmapDays": 371,
+}
+
+
+def load_layout(path: Path | None = None) -> dict[str, Any]:
+    """读取布局配置；文件不存在时用默认值，缺的字段用默认值补齐。
+
+    Args:
+        path: notion_layout.json 路径；None 表示只用默认值。
+
+    Returns:
+        布局配置 dict。
+    """
+    layout = dict(DEFAULT_LAYOUT)
+    layout["properties"] = dict(DEFAULT_LAYOUT["properties"])
+    if path is None or not path.exists():
+        return layout
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    for key, value in loaded.items():
+        if key == "properties" and isinstance(value, dict):
+            layout["properties"].update(value)
+        else:
+            layout[key] = value
+    return layout
+
+
+def content_hash(data: Any) -> str:
+    """对可 JSON 序列化的内容算 sha256（判断 properties/blocks 是否变化）。
+
+    Args:
+        data: 任意可 json 序列化的数据。
+
+    Returns:
+        十六进制 sha256 字符串。
+    """
+    payload = json.dumps(data, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def bytes_hash(data: bytes) -> str:
+    """对字节内容算 sha256（判断热力图 PNG 是否变化）。
+
+    Args:
+        data: 原始字节。
+
+    Returns:
+        十六进制 sha256 字符串。
+    """
+    return hashlib.sha256(data).hexdigest()
+
+
+def rich_text(text: str) -> list[dict[str, Any]]:
+    """把文本切成 Notion rich_text 数组（每段不超过 2000 字符）。
+
+    Args:
+        text: 原始文本。
+
+    Returns:
+        Notion rich_text 数组。
+    """
+    chunks = [text[i : i + RICH_TEXT_LIMIT] for i in range(0, len(text), RICH_TEXT_LIMIT)]
+    if not chunks:
+        chunks = [""]
+    return [{"type": "text", "text": {"content": chunk}} for chunk in chunks]
+
+
+def _text_block(block_type: str, text: str) -> dict[str, Any]:
+    """构造一个纯文本 block（paragraph / quote / heading_2 / bulleted_list_item 等）。
+
+    Args:
+        block_type: block 类型名。
+        text: 文本内容。
+
+    Returns:
+        Notion block 对象。
+    """
+    return {
+        "object": "block",
+        "type": block_type,
+        block_type: {"rich_text": rich_text(text)},
+    }
+
+
+def _toggle_block(text: str, children: list[dict[str, Any]]) -> dict[str, Any]:
+    """构造一个 toggle block（章节容器）。
+
+    Args:
+        text: toggle 标题。
+        children: 子 block 列表。
+
+    Returns:
+        Notion toggle block 对象。
+    """
+    return {
+        "object": "block",
+        "type": "toggle",
+        "toggle": {"rich_text": rich_text(text), "children": children},
+    }
+
+
+def image_block(file_upload_id: str) -> dict[str, Any]:
+    """构造引用已上传文件的 image block。
+
+    Args:
+        file_upload_id: Notion file upload id。
+
+    Returns:
+        Notion image block 对象。
+    """
+    return {
+        "object": "block",
+        "type": "image",
+        "image": {"type": "file_upload", "file_upload": {"id": file_upload_id}},
+    }
+
+
+def iso_time(text: str | None) -> str | None:
+    """把北京时间 ``YYYY-MM-DD HH:MM`` 转成 Notion date 需要的 ISO 8601。
+
+    Args:
+        text: 数据里的时间字符串。
+
+    Returns:
+        ISO 8601 字符串（+08:00）；为空或格式不对时返回 None。
+    """
+    if not text:
+        return None
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=CST)
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def format_duration(seconds: float | None) -> str:
+    """把秒数转成中文可读时长。
+
+    Args:
+        seconds: 秒数。
+
+    Returns:
+        ``x 小时 y 分钟`` 形式的字符串。
+    """
+    total = int(seconds or 0)
+    if total <= 0:
+        return "0 分钟"
+    hours, remainder = divmod(total, 3600)
+    minutes = remainder // 60
+    if hours and minutes:
+        return f"{hours} 小时 {minutes} 分钟"
+    if hours:
+        return f"{hours} 小时"
+    if minutes:
+        return f"{minutes} 分钟"
+    return "不足 1 分钟"
+
+
+def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
+    """生成 Notion Database 的属性 schema（notion_setup 建库用）。
+
+    Args:
+        layout: 布局配置。
+
+    Returns:
+        Notion database properties schema。
+    """
+    names = layout["properties"]
+    return {
+        names["title"]: {"title": {}},
+        names["author"]: {"rich_text": {}},
+        names["categories"]: {"multi_select": {"options": []}},
+        names["progress"]: {"number": {"format": "number"}},
+        names["highlightCount"]: {"number": {"format": "number"}},
+        names["thoughtCount"]: {"number": {"format": "number"}},
+        names["lastNoteTime"]: {"date": {}},
+    }
+
+
+def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, Any]:
+    """把一本 book 转成 Notion page properties。
+
+    注意：markedStatus 实际取值 1-4 且与阅读进度不自洽，无法可靠映射成「读完/在读」，
+    所以这里不放状态属性（只放阅读进度）。
+
+    Args:
+        book: data/books.json 里的一条记录。
+        layout: 布局配置。
+
+    Returns:
+        Notion page properties。
+    """
+    names = layout["properties"]
+    category_names = list(dict.fromkeys(book.get("categories") or []))
+    properties: dict[str, Any] = {
+        names["title"]: {"title": rich_text(book.get("title") or "未知书名")},
+        names["author"]: {"rich_text": rich_text(book.get("author") or "")},
+        names["categories"]: {
+            "multi_select": [{"name": name} for name in category_names]
+        },
+        names["progress"]: {"number": book.get("readingProgress", 0)},
+        names["highlightCount"]: {"number": book.get("highlightCount", 0)},
+        names["thoughtCount"]: {"number": book.get("thoughtCount", 0)},
+        names["lastNoteTime"]: {"date": None},
+    }
+    note_time = iso_time(book.get("lastNoteTime"))
+    if note_time:
+        properties[names["lastNoteTime"]] = {"date": {"start": note_time}}
+    return properties
+
+
+def page_cover(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, Any] | None:
+    """生成书页面的封面（Notion external cover）。
+
+    Args:
+        book: data/books.json 里的一条记录。
+        layout: 布局配置。
+
+    Returns:
+        cover 对象；不显示封面或没有封面 URL 时返回 None。
+    """
+    if not layout.get("showCover", True):
+        return None
+    cover_url = book.get("cover")
+    if not cover_url:
+        return None
+    return {"type": "external", "external": {"url": cover_url}}
+
+
+def _chapter_key(chapter_uid: Any) -> Any:
+    """章节分组 key：没有章节（None/0/空串）归到同一组。
+
+    Args:
+        chapter_uid: 原始 chapterUid。
+
+    Returns:
+        分组 key（原值或 NO_CHAPTER）。
+    """
+    return chapter_uid if chapter_uid not in (None, 0, "") else NO_CHAPTER
+
+
+def _chapter_entry(
+    chapters: dict[Any, dict[str, Any]],
+    chapter_uid: Any,
+    chapter_idx: Any,
+    title: str | None,
+) -> dict[str, Any]:
+    """取出或创建章节分组。
+
+    Args:
+        chapters: 章节分组 dict（原地修改）。
+        chapter_uid: 分组 key。
+        chapter_idx: 章节序号。
+        title: 章节标题。
+
+    Returns:
+        章节分组 dict。
+    """
+    entry = chapters.get(chapter_uid)
+    if entry is None:
+        entry = {
+            "chapterUid": chapter_uid,
+            "chapterIdx": chapter_idx if isinstance(chapter_idx, int) else None,
+            "title": title,
+            "items": [],
+        }
+        chapters[chapter_uid] = entry
+        return entry
+    if entry["chapterIdx"] is None and isinstance(chapter_idx, int):
+        entry["chapterIdx"] = chapter_idx
+    if not entry["title"] and title:
+        entry["title"] = title
+    return entry
+
+
+def _chapter_sort_key(chapter: dict[str, Any]) -> tuple[int, str]:
+    """章节排序 key：有 chapterIdx 的按序号排，没有的排最后。
+
+    Args:
+        chapter: 章节分组 dict。
+
+    Returns:
+        排序用的 tuple。
+    """
+    idx = chapter.get("chapterIdx")
+    chapter_idx = idx if isinstance(idx, int) else 10**9
+    return (chapter_idx, str(chapter.get("chapterUid")))
+
+
+def group_chapters(
+    highlights: list[dict[str, Any]], thoughts: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """按章节归组划线和想法。
+
+    想法优先挂在同 ``(chapterUid, range)`` 的划线下面；挂不上的（例如整本书评）
+    作为独立条目。返回按 chapterIdx 排序的章节列表。
+
+    Args:
+        highlights: 这本书的划线列表。
+        thoughts: 这本书的想法列表。
+
+    Returns:
+        [{"chapterUid", "chapterIdx", "title", "items": [{"highlight", "thoughts"}]}]
+    """
+    thoughts_by_key: dict[tuple[Any, str], list[dict[str, Any]]] = {}
+    for thought in thoughts:
+        key = (_chapter_key(thought.get("chapterUid")), thought.get("range") or "")
+        thoughts_by_key.setdefault(key, []).append(thought)
+
+    chapters: dict[Any, dict[str, Any]] = {}
+    for highlight in highlights:
+        uid = _chapter_key(highlight.get("chapterUid"))
+        chapter = _chapter_entry(
+            chapters, uid, highlight.get("chapterIdx"), highlight.get("chapterTitle")
+        )
+        key = (uid, highlight.get("range") or "")
+        matched = thoughts_by_key.pop(key, [])
+        chapter["items"].append({"highlight": highlight, "thoughts": matched})
+
+    for (uid, _range), leftovers in thoughts_by_key.items():
+        for thought in leftovers:
+            chapter = _chapter_entry(
+                chapters, uid, thought.get("chapterIdx"), thought.get("chapterTitle")
+            )
+            chapter["items"].append({"highlight": None, "thoughts": [thought]})
+
+    return sorted(chapters.values(), key=_chapter_sort_key)
+
+
+def _highlight_text(highlight: dict[str, Any], layout: dict[str, Any]) -> str:
+    """划线的展示文本（可选带时间）。
+
+    Args:
+        highlight: 划线记录。
+        layout: 布局配置。
+
+    Returns:
+        展示文本。
+    """
+    text = highlight.get("markText") or ""
+    if layout.get("showTimestamps") and highlight.get("createdAt"):
+        text = f"{text}\n—— {highlight['createdAt']}"
+    return text
+
+
+def _thought_text(thought: dict[str, Any], layout: dict[str, Any]) -> str:
+    """想法的展示文本（可选带时间）。
+
+    Args:
+        thought: 想法记录。
+        layout: 布局配置。
+
+    Returns:
+        展示文本。
+    """
+    content = thought.get("content") or ""
+    text = f"💭 {content}" if content else "💭（无正文）"
+    if layout.get("showTimestamps") and thought.get("createdAt"):
+        text = f"{text}（{thought['createdAt']}）"
+    return text
+
+
+def _chapter_item_blocks(item: dict[str, Any], layout: dict[str, Any]) -> list[dict[str, Any]]:
+    """把一个条目（划线 + 挂在下面的想法）渲染成 blocks。
+
+    Args:
+        item: group_chapters 返回的 item。
+        layout: 布局配置。
+
+    Returns:
+        block 列表。
+    """
+    blocks: list[dict[str, Any]] = []
+    highlight = item["highlight"]
+    thoughts = item["thoughts"]
+    if highlight is not None:
+        blocks.append(_text_block("quote", _highlight_text(highlight, layout)))
+    else:
+        # 没有对应划线：用第一条想法自带的原文当引用
+        for thought in thoughts:
+            if thought.get("abstract"):
+                blocks.append(_text_block("quote", thought["abstract"]))
+                break
+    for thought in thoughts:
+        if thought.get("content"):
+            blocks.append(_text_block("paragraph", _thought_text(thought, layout)))
+    return blocks
+
+
+def build_book_blocks(
+    book: dict[str, Any],
+    highlights: list[dict[str, Any]],
+    thoughts: list[dict[str, Any]],
+    layout: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """把一本书渲染成页面正文 blocks（概览 + 每章一个 toggle）。
+
+    单章内容超过 ``chapterChunkSize`` 个 block 时会拆成多个 toggle；
+    这是为了不超过 Notion 每个 block 100 个 children 的限制。
+
+    Args:
+        book: data/books.json 里的一条记录。
+        highlights: 这本书的划线列表。
+        thoughts: 这本书的想法列表。
+        layout: 布局配置。
+
+    Returns:
+        Notion block 列表（顶层）。
+    """
+    summary = (
+        f"{book.get('author') or '未知作者'} ｜ 阅读进度 {book.get('readingProgress', 0)}% ｜ "
+        f"划线 {book.get('highlightCount', 0)} 条 · 想法 {book.get('thoughtCount', 0)} 条"
+    )
+    blocks: list[dict[str, Any]] = [_text_block("paragraph", summary)]
+    chunk_size = max(1, int(layout.get("chapterChunkSize", 90)))
+
+    for chapter in group_chapters(highlights, thoughts):
+        item_blocks: list[dict[str, Any]] = []
+        for item in chapter["items"]:
+            item_blocks.extend(_chapter_item_blocks(item, layout))
+        if not item_blocks:
+            continue
+        uid = chapter.get("chapterUid")
+        title = chapter.get("title") or ("未分章" if uid == NO_CHAPTER else f"章节 {uid}")
+        chunks = [
+            item_blocks[start : start + chunk_size]
+            for start in range(0, len(item_blocks), chunk_size)
+        ]
+        for index, chunk in enumerate(chunks, start=1):
+            toggle_title = title if len(chunks) == 1 else f"{title} ({index}/{len(chunks)})"
+            blocks.append(_toggle_block(toggle_title, chunk))
+    return blocks
+
+
+def build_stats_blocks(
+    stats: dict[str, Any] | None,
+    books: list[dict[str, Any]],
+    layout: dict[str, Any],
+    heatmap_upload_id: str | None,
+) -> list[dict[str, Any]]:
+    """把阅读统计渲染成页面 blocks（概览 + 读得最多的书 + 年度 + 热力图）。
+
+    注意：接口里的时长字段单位都是秒，展示时用 format_duration 转换。
+
+    Args:
+        stats: data/stats.json 的内容。
+        books: data/books.json 内容（用于展示有笔记的书数）。
+        layout: 布局配置。
+        heatmap_upload_id: 已上传的热力图 file upload id；None 时不放图片。
+
+    Returns:
+        Notion block 列表。
+    """
+    if not stats:
+        return [_text_block("paragraph", "暂无阅读统计，请先运行同步和 normalize.py")]
+    overall = stats.get("overall") or {}
+    blocks: list[dict[str, Any]] = [_text_block("heading_2", "阅读总览")]
+
+    overview_parts = [
+        f"累计阅读 {format_duration(overall.get('totalReadTime'))}",
+        f"阅读 {overall.get('readDays', 0)} 天",
+        f"有笔记的书 {len(books)} 本",
+    ]
+    if overall.get("dayAverageReadTime"):
+        overview_parts.append(f"日均 {format_duration(overall.get('dayAverageReadTime'))}")
+    blocks.append(_text_block("paragraph", " ｜ ".join(overview_parts)))
+
+    stat_parts = [
+        f"{item.get('stat')}：{item.get('counts')}"
+        for item in overall.get("readStat") or []
+        if item.get("stat") and item.get("counts")
+    ]
+    if stat_parts:
+        blocks.append(_text_block("paragraph", " ｜ ".join(stat_parts)))
+
+    categories = sorted(
+        overall.get("preferCategory") or [],
+        key=lambda item: item.get("val") or 0,
+        reverse=True,
+    )
+    category_names = [
+        str(item.get("categoryTitle"))
+        for item in categories[:3]
+        if item.get("categoryTitle")
+    ]
+    if category_names:
+        blocks.append(_text_block("paragraph", f"偏好分类：{'、'.join(category_names)}"))
+    if overall.get("preferTimeWord"):
+        blocks.append(_text_block("paragraph", f"偏好时段：{overall['preferTimeWord']}"))
+
+    longest = overall.get("readLongest") or []
+    if longest:
+        blocks.append(_text_block("heading_2", "读得最多的书"))
+        for item in longest[:5]:
+            title = (item.get("book") or {}).get("title") or (
+                item.get("albumInfo") or {}
+            ).get("name") or "未知"
+            blocks.append(
+                _text_block(
+                    "bulleted_list_item",
+                    f"《{title}》 {format_duration(item.get('readTime'))}",
+                )
+            )
+
+    by_year = stats.get("byYear") or {}
+    if by_year:
+        blocks.append(_text_block("heading_2", "年度阅读时长"))
+        for year in sorted(by_year):
+            year_data = by_year[year]
+            blocks.append(
+                _text_block(
+                    "bulleted_list_item",
+                    f"{year} 年：{format_duration(year_data.get('totalReadTime'))}，"
+                    f"{year_data.get('readDays', 0)} 天",
+                )
+            )
+
+    blocks.append(_text_block("heading_2", "阅读热力图"))
+    if heatmap_upload_id:
+        blocks.append(image_block(heatmap_upload_id))
+    else:
+        blocks.append(_text_block("paragraph", "（热力图未生成）"))
+    return blocks
+
+
+def heatmap_level(seconds: int) -> int:
+    """秒数 → 热力图等级 0-4。
+
+    Args:
+        seconds: 当天阅读秒数。
+
+    Returns:
+        等级：0=无阅读，1=<15分钟，2=<30分钟，3=<60分钟，4=>=60分钟。
+    """
+    if seconds <= 0:
+        return 0
+    if seconds < 900:
+        return 1
+    if seconds < 1800:
+        return 2
+    if seconds < 3600:
+        return 3
+    return 4
+
+
+def heatmap_grid(daily: dict[str, int], today: date, days: int) -> list[list[int]]:
+    """生成 weeks × 7 的热力图等级矩阵（列=周，行=周一..周日）。
+
+    Args:
+        daily: {"YYYY-MM-DD": 秒数}。
+        today: 结束日期（含当天）。
+        days: 总天数（会自动向上取整到整周）。
+
+    Returns:
+        二维等级矩阵，外层按周、内层按周一..周日。
+    """
+    weeks = (days + 6) // 7
+    end_monday = today - timedelta(days=today.weekday())
+    start_monday = end_monday - timedelta(weeks=weeks - 1)
+    grid: list[list[int]] = []
+    for week in range(weeks):
+        column: list[int] = []
+        for weekday in range(7):
+            day = start_monday + timedelta(weeks=week, days=weekday)
+            seconds = daily.get(day.isoformat(), 0) if day <= today else 0
+            column.append(heatmap_level(seconds))
+        grid.append(column)
+    return grid
+
+
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    """拼一个 PNG chunk（长度 + 类型 + 数据 + CRC）。
+
+    Args:
+        tag: 4 字节 chunk 类型。
+        data: chunk 数据。
+
+    Returns:
+        完整 chunk 字节。
+    """
+    crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+
+def encode_png(width: int, height: int, pixels: bytes) -> bytes:
+    """把 RGB 像素编码成 PNG（8 位真彩色，无压缩过滤）。
+
+    Args:
+        width: 宽（像素）。
+        height: 高（像素）。
+        pixels: 按行排列的 RGB 字节，长度应为 width*height*3。
+
+    Returns:
+        PNG 文件字节。
+    """
+    raw_rows = b"".join(
+        b"\x00" + pixels[y * width * 3 : (y + 1) * width * 3] for y in range(height)
+    )
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", header)
+        + _png_chunk(b"IDAT", zlib.compress(raw_rows, 9))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def render_heatmap_png(daily: dict[str, int], today: date, days: int) -> bytes:
+    """渲染最近 days 天的阅读热力图 PNG（列=周，行=周一..周日）。
+
+    Args:
+        daily: {"YYYY-MM-DD": 秒数}。
+        today: 结束日期（含当天）。
+        days: 总天数。
+
+    Returns:
+        PNG 文件字节。
+    """
+    grid = heatmap_grid(daily, today, days)
+    weeks = len(grid)
+    width = HEATMAP_PADDING * 2 + weeks * HEATMAP_CELL + (weeks - 1) * HEATMAP_GAP
+    height = HEATMAP_PADDING * 2 + 7 * HEATMAP_CELL + 6 * HEATMAP_GAP
+    background = b"\xff\xff\xff" * (width * height)
+    canvas = bytearray(background)
+    for week_index, column in enumerate(grid):
+        for day_index, level in enumerate(column):
+            color = bytes(HEATMAP_COLORS[level])
+            x_start = HEATMAP_PADDING + week_index * (HEATMAP_CELL + HEATMAP_GAP)
+            y_start = HEATMAP_PADDING + day_index * (HEATMAP_CELL + HEATMAP_GAP)
+            for y in range(y_start, y_start + HEATMAP_CELL):
+                offset = (y * width + x_start) * 3
+                canvas[offset : offset + HEATMAP_CELL * 3] = color * HEATMAP_CELL
+    return encode_png(width, height, bytes(canvas))

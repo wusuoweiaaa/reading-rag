@@ -1,0 +1,17 @@
+{
+  "databaseTitle": "微信读书笔记",
+  "statsPageTitle": "阅读统计",
+  "properties": {
+    "title": "书名",
+    "author": "作者",
+    "categories": "分类",
+    "progress": "阅读进度",
+    "highlightCount": "划线数",
+    "thoughtCount": "想法数",
+    "lastNoteTime": "最近笔记时间"
+  },
+  "showCover": true,
+  "showTimestamps": false,
+  "chapterChunkSize": 90,
+  "heatmapDays": 371
+}

@@ -1,0 +1,318 @@
+"""notion_publish 的单元测试（用假客户端，不联网）。"""
+
+import json
+import types
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from notion_client import RequestTimeoutError
+
+from notion_api import Pace
+from notion_layout import image_block, load_layout
+from notion_publish import (
+    PublishOptions,
+    load_dataset,
+    publish_books,
+    publish_stats,
+)
+from tests.factories import make_book, make_highlight, make_stats, make_thought
+
+
+class FakeClient:
+    """记录调用的假 Notion 客户端（只实现 publish 用到的接口）。"""
+
+    def __init__(self) -> None:
+        self.pages_created: list[dict[str, Any]] = []
+        self.pages_updated: list[tuple[str, dict[str, Any]]] = []
+        self.blocks_appended: list[tuple[str, list[dict[str, Any]]]] = []
+        self.blocks_deleted: list[str] = []
+        self.page_children: dict[str, list[dict[str, Any]]] = {}
+        self.uploads: list[dict[str, Any]] = []
+        self.fail_next_create = False
+        self._page_seq = 0
+        self._upload_seq = 0
+        self.pages = types.SimpleNamespace(create=self._create_page, update=self._update_page)
+        self.blocks = types.SimpleNamespace(
+            children=types.SimpleNamespace(append=self._append_blocks, list=self._list_blocks),
+            delete=self._delete_block,
+        )
+        self.file_uploads = types.SimpleNamespace(
+            create=self._create_upload,
+            send=self._send_upload,
+            complete=self._complete_upload,
+        )
+
+    def _create_page(self, **kwargs: Any) -> dict[str, Any]:
+        if self.fail_next_create:
+            self.fail_next_create = False
+            raise RequestTimeoutError()
+        self._page_seq += 1
+        page_id = f"page_{self._page_seq}"
+        self.pages_created.append({"page_id": page_id, **kwargs})
+        return {"id": page_id}
+
+    def _update_page(self, page_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.pages_updated.append((page_id, kwargs))
+        return {"id": page_id}
+
+    def _append_blocks(self, block_id: str, children: list[dict[str, Any]]) -> dict[str, Any]:
+        self.blocks_appended.append((block_id, children))
+        return {"results": []}
+
+    def _list_blocks(self, block_id: str, start_cursor: str | None = None) -> dict[str, Any]:
+        return {
+            "results": self.page_children.get(block_id, []),
+            "has_more": False,
+            "next_cursor": None,
+        }
+
+    def _delete_block(self, block_id: str) -> dict[str, Any]:
+        self.blocks_deleted.append(block_id)
+        return {"id": block_id}
+
+    def _create_upload(self, **kwargs: Any) -> dict[str, Any]:
+        self._upload_seq += 1
+        upload_id = f"upload_{self._upload_seq}"
+        self.uploads.append({"id": upload_id, "stage": "create", "kwargs": kwargs})
+        return {"id": upload_id}
+
+    def _send_upload(self, upload_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.uploads.append({"id": upload_id, "stage": "send", "kwargs": kwargs})
+        return {"id": upload_id}
+
+    def _complete_upload(self, upload_id: str) -> dict[str, Any]:
+        self.uploads.append({"id": upload_id, "stage": "complete"})
+        return {"id": upload_id}
+
+
+def _options(tmp_path: Path, **overrides: Any) -> PublishOptions:
+    """构造发布参数（测试辅助）。"""
+    values: dict[str, Any] = {
+        "layout": load_layout(None),
+        "database_id": "db_1",
+        "stats_page_id": "stats_page",
+        "map_path": tmp_path / "notion_map.json",
+        "pace": Pace(interval=0, sleep=lambda _: None),
+        "today": date(2025, 1, 5),
+    }
+    values.update(overrides)
+    return PublishOptions(**values)
+
+
+def _dataset(
+    books: list[dict[str, Any]] | None = None,
+    highlights: dict[str, list[dict[str, Any]]] | None = None,
+    thoughts: dict[str, list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """构造 publish 需要的 dataset（测试辅助）。"""
+    return {
+        "books": books if books is not None else [make_book()],
+        "highlightsByBook": highlights if highlights is not None else {"1001": [make_highlight()]},
+        "thoughtsByBook": thoughts if thoughts is not None else {"1001": [make_thought()]},
+    }
+
+
+def test_publish_books_creates_page_and_saves_map(tmp_path: Path) -> None:
+    """首次发布会创建页面（属性/封面/正文）并把 pageId 写进 map。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+
+    counters = publish_books(client, _dataset(), options, state)
+
+    assert counters == {"created": 1, "updated": 0, "skipped": 0, "failed": 0}
+    created = client.pages_created[0]
+    assert created["parent"] == {"database_id": "db_1"}
+    assert created["cover"] == {
+        "type": "external",
+        "external": {"url": "https://example.com/cover.jpg"},
+    }
+    assert [child["type"] for child in created["children"]] == ["paragraph", "toggle"]
+    assert state["1001"]["pageId"] == "page_1"
+    saved = json.loads(options.map_path.read_text(encoding="utf-8"))
+    assert saved["1001"]["pageId"] == "page_1"
+
+
+def test_publish_books_skips_unchanged(tmp_path: Path) -> None:
+    """内容没变时跳过，不产生任何 Notion 调用。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+    publish_books(client, _dataset(), options, state)
+
+    counters = publish_books(client, _dataset(), options, state)
+
+    assert counters == {"created": 0, "updated": 0, "skipped": 1, "failed": 0}
+    assert len(client.pages_created) == 1
+    assert client.pages_updated == []
+
+
+def test_publish_books_updates_properties_only_when_blocks_unchanged(tmp_path: Path) -> None:
+    """只有 lastNoteTime 变了（blocks 没变）时只更新属性，不重建正文。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+    publish_books(client, _dataset(), options, state)
+    client.page_children["page_1"] = [{"id": "old_block"}]
+
+    changed = _dataset(books=[make_book(last_note_time="2024-01-01 00:00")])
+    counters = publish_books(client, changed, options, state)
+
+    assert counters["updated"] == 1
+    update_kwargs = client.pages_updated[0][1]
+    date_property = update_kwargs["properties"][options.layout["properties"]["lastNoteTime"]]
+    assert date_property == {"date": {"start": "2024-01-01T00:00:00+08:00"}}
+    assert client.blocks_deleted == []
+    assert client.blocks_appended == []
+
+
+def test_publish_books_rebuilds_children_when_blocks_change(tmp_path: Path) -> None:
+    """划线变化时清空旧 block 并写入新内容。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+    publish_books(client, _dataset(), options, state)
+    client.page_children["page_1"] = [{"id": "old_block"}]
+    changed = _dataset(
+        highlights={
+            "1001": [
+                make_highlight(),
+                make_highlight(bookmark_id="h_2", mark_text="第二条划线", text_range="11-20"),
+            ]
+        }
+    )
+
+    counters = publish_books(client, changed, options, state)
+
+    assert counters["updated"] == 1
+    assert client.blocks_deleted == ["old_block"]
+    assert client.blocks_appended[0][0] == "page_1"
+
+
+def test_publish_books_filters_by_only_books(tmp_path: Path) -> None:
+    """--book 只发布匹配的书。"""
+    client = FakeClient()
+    options = _options(tmp_path, only_books=["2002"])
+    dataset = _dataset(
+        books=[make_book(book_id="1001"), make_book(book_id="2002", title="另一本书")],
+        highlights={"2002": [make_highlight(book_id="2002")]},
+        thoughts={},
+    )
+
+    counters = publish_books(client, dataset, options, {})
+
+    assert counters["created"] == 1
+    title = client.pages_created[0]["properties"][options.layout["properties"]["title"]]
+    assert title["title"][0]["text"]["content"] == "另一本书"
+
+
+def test_publish_books_respects_limit(tmp_path: Path) -> None:
+    """--limit 限制本次发布的书籍数。"""
+    client = FakeClient()
+    options = _options(tmp_path, limit=1)
+    dataset = _dataset(
+        books=[make_book(book_id="1001"), make_book(book_id="2002", title="另一本书")],
+        thoughts={},
+    )
+
+    counters = publish_books(client, dataset, options, {})
+
+    assert counters["created"] == 1
+    assert len(client.pages_created) == 1
+
+
+def test_publish_books_dry_run_does_not_call_notion(tmp_path: Path) -> None:
+    """--dry-run 不发请求、不写状态文件。"""
+    options = _options(tmp_path, dry_run=True)
+    state: dict[str, Any] = {}
+
+    counters = publish_books(None, _dataset(), options, state)
+
+    assert counters["created"] == 1
+    assert state == {}
+    assert not options.map_path.exists()
+
+
+def test_publish_books_continues_after_notion_error(tmp_path: Path) -> None:
+    """单本失败不会中断其它书的发布。"""
+    client = FakeClient()
+    client.fail_next_create = True
+    options = _options(tmp_path)
+    dataset = _dataset(
+        books=[make_book(book_id="1001"), make_book(book_id="2002", title="另一本书")],
+        thoughts={},
+    )
+
+    counters = publish_books(client, dataset, options, {})
+
+    assert counters["failed"] == 1
+    assert counters["created"] == 1
+
+
+def test_publish_stats_uploads_heatmap_and_updates_page(tmp_path: Path) -> None:
+    """统计页：上传 PNG 热力图 → 渲染 blocks → 写入页面状态。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+
+    result = publish_stats(client, _dataset(), make_stats(), options, state)
+
+    assert result == "updated"
+    assert [item["stage"] for item in client.uploads] == ["create", "send", "complete"]
+    sent_file = client.uploads[1]["kwargs"]["file"]
+    assert sent_file[0] == "reading-heatmap.png"
+    assert sent_file[1].startswith(b"\x89PNG")
+    assert state["_stats"]["pageId"] == "stats_page"
+    assert state["_stats"]["heatmapUploadId"] == "upload_1"
+    appended_blocks = client.blocks_appended[0][1]
+    images = [block for block in appended_blocks if block["type"] == "image"]
+    assert images == [image_block("upload_1")]
+
+
+def test_publish_stats_skips_when_unchanged(tmp_path: Path) -> None:
+    """统计没变时跳过，不重复上传图片或重写页面。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+    publish_stats(client, _dataset(), make_stats(), options, state)
+    uploads_before = len(client.uploads)
+    appends_before = len(client.blocks_appended)
+
+    result = publish_stats(client, _dataset(), make_stats(), options, state)
+
+    assert result == "skipped"
+    assert len(client.uploads) == uploads_before
+    assert len(client.blocks_appended) == appends_before
+
+
+def test_publish_stats_disabled_without_page_id(tmp_path: Path) -> None:
+    """没有 statsPageId 时跳过统计页。"""
+    options = _options(tmp_path, stats_page_id="")
+
+    assert publish_stats(None, _dataset(), make_stats(), options, {}) == "disabled"
+
+
+def test_load_dataset_groups_by_book_id(tmp_path: Path) -> None:
+    """books/highlights/thoughts 读取后按 bookId 归组。"""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    payloads = {
+        "books.json": [make_book()],
+        "highlights.json": [make_highlight(), make_highlight(bookmark_id="h_2")],
+        "thoughts.json": [make_thought()],
+    }
+    for name, payload in payloads.items():
+        (data_dir / name).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    dataset = load_dataset(data_dir)
+
+    assert dataset is not None
+    assert len(dataset["books"]) == 1
+    assert len(dataset["highlightsByBook"]["1001"]) == 2
+    assert len(dataset["thoughtsByBook"]["1001"]) == 1
+
+
+def test_load_dataset_returns_none_when_files_missing(tmp_path: Path) -> None:
+    """data 文件缺失时返回 None。"""
+    assert load_dataset(tmp_path / "empty") is None

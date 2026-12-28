@@ -135,3 +135,118 @@ def make_stats_raw() -> dict[str, Any]:
             }
         },
     }
+
+
+def make_book(
+    book_id: str = "1001",
+    title: str = "测试书",
+    author: str = "测试作者",
+    categories: list[str] | None = None,
+    reading_progress: int = 50,
+    highlight_count: int = 1,
+    thought_count: int = 1,
+    last_note_time: str | None = "2023-11-15 06:13",
+    cover: str = "https://example.com/cover.jpg",
+) -> dict[str, Any]:
+    """构造 data/books.json 里的一条记录。"""
+    return {
+        "bookId": book_id,
+        "title": title,
+        "author": author,
+        "translator": "",
+        "cover": cover,
+        "categories": categories if categories is not None else ["测试分类"],
+        "publishTime": "2020-01-01 00:00:00",
+        "readingProgress": reading_progress,
+        "markedStatus": 2,
+        "noteCount": highlight_count,
+        "reviewCount": thought_count,
+        "bookmarkCount": 0,
+        "sort": 1700000000,
+        "lastNoteTime": last_note_time,
+        "highlightCount": highlight_count,
+        "thoughtCount": thought_count,
+        "chapterCount": 1,
+        "hasChapters": True,
+    }
+
+
+def make_highlight(
+    bookmark_id: str = "h_1",
+    book_id: str = "1001",
+    book: str = "测试书",
+    chapter_uid: int | None = 10,
+    chapter_idx: int | None = 1,
+    chapter_title: str | None = "第一章 开始",
+    mark_text: str = "一条划线",
+    text_range: str = "1-10",
+    created_at: str | None = "2023-11-15 06:13",
+) -> dict[str, Any]:
+    """构造 data/highlights.json 里的一条记录。"""
+    return {
+        "bookmarkId": bookmark_id,
+        "bookId": book_id,
+        "book": book,
+        "chapterUid": chapter_uid,
+        "chapterIdx": chapter_idx,
+        "chapterTitle": chapter_title,
+        "markText": mark_text,
+        "range": text_range,
+        "colorStyle": 1,
+        "createTime": 1700000000,
+        "createdAt": created_at,
+    }
+
+
+def make_thought(
+    review_id: str = "t_1",
+    book_id: str = "1001",
+    book: str = "测试书",
+    chapter_uid: int | None = 10,
+    chapter_idx: int | None = 1,
+    chapter_title: str | None = "第一章 开始",
+    content: str = "我的想法",
+    abstract: str = "被划的原文",
+    text_range: str = "1-10",
+    created_at: str | None = "2023-11-15 06:15",
+) -> dict[str, Any]:
+    """构造 data/thoughts.json 里的一条记录。"""
+    return {
+        "reviewId": review_id,
+        "bookId": book_id,
+        "book": book,
+        "chapterUid": chapter_uid,
+        "chapterIdx": chapter_idx,
+        "chapterTitle": chapter_title,
+        "content": content,
+        "abstract": abstract,
+        "range": text_range,
+        "type": 1,
+        "star": None,
+        "isFinish": None,
+        "createTime": 1700000000,
+        "createdAt": created_at,
+    }
+
+
+def make_stats() -> dict[str, Any]:
+    """构造 data/stats.json 内容（normalize 之后的归一化结构）。"""
+    return {
+        "generatedAt": "2026-01-01 00:00:00",
+        "fetchedAt": 1766937600,
+        "overall": {
+            "totalReadTime": 7200,
+            "readDays": 12,
+            "dayAverageReadTime": 600,
+            "readStat": [{"stat": "读过", "counts": "3本"}],
+            "preferCategory": [
+                {"categoryTitle": "文学", "val": 100},
+                {"categoryTitle": "技术", "val": 50},
+            ],
+            "preferTimeWord": "偏好夜间阅读",
+            "readLongest": [{"book": {"title": "测试书"}, "readTime": 3600}],
+        },
+        "monthly": None,
+        "byYear": {"2025": {"totalReadTime": 3600, "readDays": 6}},
+        "dailyReadSeconds": {"2025-01-01": 1800, "2025-01-02": 60},
+    }

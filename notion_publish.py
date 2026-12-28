@@ -1,0 +1,365 @@
+"""把 data/ 下的分层数据发布到 Notion（幂等：按内容 hash 只更新变化的页面）。
+
+用法:
+    NOTION_TOKEN=... uv run python notion_publish.py [--dry-run] [--book 名称] [--limit N] [--force] [--skip-stats]
+
+配置来源:
+    - NOTION_TOKEN（必填，--dry-run 不需要）
+    - data/notion_ids.json（notion_setup.py 生成）
+      或环境变量 NOTION_DATABASE_ID / NOTION_STATS_PAGE_ID 覆盖
+"""
+
+import argparse
+import os
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from notion_client import APIResponseError, RequestTimeoutError, UnknownHTTPResponseError
+
+from jsonio import read_json, write_json_atomic
+from notion_api import (
+    Pace,
+    create_page_with_blocks,
+    make_client,
+    replace_children,
+    upload_png,
+)
+from notion_layout import (
+    CST,
+    build_book_blocks,
+    build_stats_blocks,
+    bytes_hash,
+    content_hash,
+    load_layout,
+    page_cover,
+    page_properties,
+    render_heatmap_png,
+)
+
+DATA_DIR = Path(os.getenv("WEREAD_DATA_DIR", "./data"))
+LAYOUT_FILE = Path("notion_layout.json")
+IDS_FILE = DATA_DIR / "notion_ids.json"
+MAP_FILE = DATA_DIR / "notion_map.json"
+
+NOTION_ERRORS = (APIResponseError, RequestTimeoutError, UnknownHTTPResponseError)
+
+
+@dataclass
+class PublishOptions:
+    """发布参数。"""
+
+    layout: dict[str, Any]
+    database_id: str = ""
+    stats_page_id: str = ""
+    map_path: Path = MAP_FILE
+    dry_run: bool = False
+    force: bool = False
+    only_books: list[str] | None = None
+    limit: int | None = None
+    today: date | None = None
+    pace: Pace = field(default_factory=Pace)
+
+
+def load_dataset(data_dir: Path) -> dict[str, Any] | None:
+    """读取 data/ 的分层数据，按 bookId 归组。
+
+    Args:
+        data_dir: data 目录。
+
+    Returns:
+        {"books", "highlightsByBook", "thoughtsByBook"}；文件缺失或格式不对时返回 None。
+    """
+    books = read_json(data_dir / "books.json")
+    highlights = read_json(data_dir / "highlights.json")
+    thoughts = read_json(data_dir / "thoughts.json")
+    if (
+        not isinstance(books, list)
+        or not isinstance(highlights, list)
+        or not isinstance(thoughts, list)
+    ):
+        print(
+            "❌ 找不到 data/books.json / highlights.json / thoughts.json，"
+            "先运行 uv run python normalize.py"
+        )
+        return None
+
+    highlights_by_book: dict[str, list[dict[str, Any]]] = {}
+    for highlight in highlights:
+        highlights_by_book.setdefault(str(highlight.get("bookId") or ""), []).append(highlight)
+    thoughts_by_book: dict[str, list[dict[str, Any]]] = {}
+    for thought in thoughts:
+        thoughts_by_book.setdefault(str(thought.get("bookId") or ""), []).append(thought)
+    return {
+        "books": books,
+        "highlightsByBook": highlights_by_book,
+        "thoughtsByBook": thoughts_by_book,
+    }
+
+
+def _now_text() -> str:
+    """当前北京时间字符串（写进状态文件用）。"""
+    return datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _filter_books(
+    books: list[dict[str, Any]], only_books: list[str] | None, limit: int | None
+) -> list[dict[str, Any]]:
+    """按 --book 关键字和 --limit 过滤要发布的书籍。"""
+    result = books
+    if only_books:
+        result = [
+            book
+            for book in result
+            if any(
+                key in str(book.get("bookId", "")) or key in str(book.get("title", ""))
+                for key in only_books
+            )
+        ]
+    if limit is not None:
+        result = result[:limit]
+    return result
+
+
+def _book_action(
+    entry: dict[str, Any], properties_hash: str, blocks_hash: str, force: bool
+) -> str:
+    """决定一本书页面的动作：created / updated / skipped。"""
+    if not entry.get("pageId"):
+        return "created"
+    if force:
+        return "updated"
+    if (
+        entry.get("propertiesHash") != properties_hash
+        or entry.get("blocksHash") != blocks_hash
+    ):
+        return "updated"
+    return "skipped"
+
+
+def _apply_book(
+    client: Any, options: PublishOptions, entry: dict[str, Any], page: dict[str, Any]
+) -> str:
+    """执行创建或更新页面，返回 page id。
+
+    Args:
+        client: Notion 客户端。
+        options: 发布参数。
+        entry: notion_map 里这本书的上次记录。
+        page: {"properties", "cover", "blocks", "blocksHash"}。
+
+    Returns:
+        page id。
+    """
+    page_id = entry.get("pageId")
+    if not page_id:
+        payload = {"properties": page["properties"], "cover": page["cover"]}
+        return create_page_with_blocks(
+            client, options.database_id, payload, page["blocks"], options.pace
+        )
+
+    update_kwargs: dict[str, Any] = {"properties": page["properties"]}
+    if page["cover"]:
+        update_kwargs["cover"] = page["cover"]
+    client.pages.update(page_id, **update_kwargs)
+    options.pace.wait()
+    if options.force or entry.get("blocksHash") != page["blocksHash"]:
+        replace_children(client, page_id, page["blocks"], options.pace)
+    return page_id
+
+
+def publish_books(
+    client: Any,
+    dataset: dict[str, Any],
+    options: PublishOptions,
+    state: dict[str, Any],
+) -> dict[str, int]:
+    """逐本发布书籍页面（按内容 hash 幂等）。
+
+    Args:
+        client: Notion 客户端（dry-run 时可以为 None）。
+        dataset: load_dataset 的返回值。
+        options: 发布参数。
+        state: data/notion_map.json 内容（原地更新）。
+
+    Returns:
+        {"created": n, "updated": n, "skipped": n, "failed": n}
+    """
+    counters = {"created": 0, "updated": 0, "skipped": 0, "failed": 0}
+    books = _filter_books(dataset["books"], options.only_books, options.limit)
+    for book in books:
+        book_id = str(book.get("bookId") or "")
+        title = book.get("title") or "未知书名"
+        blocks = build_book_blocks(
+            book,
+            dataset["highlightsByBook"].get(book_id, []),
+            dataset["thoughtsByBook"].get(book_id, []),
+            options.layout,
+        )
+        page = {
+            "properties": page_properties(book, options.layout),
+            "cover": page_cover(book, options.layout),
+            "blocks": blocks,
+            "blocksHash": content_hash(blocks),
+        }
+        properties_hash = content_hash(
+            {"properties": page["properties"], "cover": page["cover"]}
+        )
+        entry = state.get(book_id) or {}
+        action = _book_action(entry, properties_hash, page["blocksHash"], options.force)
+        if action == "skipped":
+            counters["skipped"] += 1
+            continue
+        if options.dry_run:
+            counters[action] += 1
+            print(f"  [dry-run] {action} 《{title}》(blocks={len(blocks)})")
+            continue
+        try:
+            page_id = _apply_book(client, options, entry, page)
+        except NOTION_ERRORS as error:
+            counters["failed"] += 1
+            print(f"  ❌ 《{title}》 失败: {error}")
+            continue
+        state[book_id] = {
+            "pageId": page_id,
+            "propertiesHash": properties_hash,
+            "blocksHash": page["blocksHash"],
+            "updatedAt": _now_text(),
+        }
+        write_json_atomic(options.map_path, state, indent=2)
+        counters[action] += 1
+        print(f"  {'🆕' if action == 'created' else '✏️'} 《{title}》 {action}")
+    return counters
+
+
+def publish_stats(
+    client: Any,
+    dataset: dict[str, Any],
+    stats: dict[str, Any] | None,
+    options: PublishOptions,
+    state: dict[str, Any],
+) -> str:
+    """发布阅读统计页（概览 blocks + 热力图 PNG）。
+
+    Args:
+        client: Notion 客户端（dry-run 时可以为 None）。
+        dataset: load_dataset 的返回值。
+        stats: data/stats.json 内容。
+        options: 发布参数。
+        state: data/notion_map.json 内容（原地更新）。
+
+    Returns:
+        动作："updated" / "skipped" / "dry-run" / "disabled"。
+    """
+    entry = state.get("_stats") or {}
+    page_id = options.stats_page_id or entry.get("pageId") or ""
+    if not page_id:
+        print("⏭️  未配置 statsPageId，跳过阅读统计页")
+        return "disabled"
+
+    today = options.today or datetime.now(CST).date()
+    daily = (stats or {}).get("dailyReadSeconds") or {}
+    png = render_heatmap_png(daily, today, int(options.layout.get("heatmapDays", 371)))
+    heatmap_hash = bytes_hash(png)
+    upload_id = (
+        entry.get("heatmapUploadId") if entry.get("heatmapHash") == heatmap_hash else None
+    )
+
+    if options.dry_run:
+        blocks = build_stats_blocks(
+            stats, dataset["books"], options.layout, upload_id or "dry-run"
+        )
+        heatmap_state = "未变化" if upload_id else "需重新上传"
+        print(f"  [dry-run] 阅读统计页: {len(blocks)} 个 block, 热力图{heatmap_state}")
+        return "dry-run"
+
+    if not upload_id:
+        upload_id = upload_png(client, png, "reading-heatmap.png", options.pace)
+    blocks = build_stats_blocks(stats, dataset["books"], options.layout, upload_id)
+    blocks_hash = content_hash(blocks)
+    if (
+        not options.force
+        and entry.get("pageId") == page_id
+        and entry.get("blocksHash") == blocks_hash
+    ):
+        print("⏭️  阅读统计页未变化")
+        return "skipped"
+
+    replace_children(client, page_id, blocks, options.pace)
+    state["_stats"] = {
+        "pageId": page_id,
+        "blocksHash": blocks_hash,
+        "heatmapHash": heatmap_hash,
+        "heatmapUploadId": upload_id,
+        "updatedAt": _now_text(),
+    }
+    write_json_atomic(options.map_path, state, indent=2)
+    print("✏️  阅读统计页已更新")
+    return "updated"
+
+
+def _id_from_file(ids: Any, key: str) -> str:
+    """从 notion_ids.json 内容里取 id。"""
+    if isinstance(ids, dict):
+        return str(ids.get(key) or "")
+    return ""
+
+
+def main() -> None:
+    """命令行入口。"""
+    parser = argparse.ArgumentParser(description="把 data/ 分层数据发布到 Notion")
+    parser.add_argument("--dry-run", action="store_true", help="只打印计划,不发请求")
+    parser.add_argument(
+        "--book", action="append", default=None, help="只发布指定书(书名片段或 bookId,可多次传)"
+    )
+    parser.add_argument("--limit", type=int, default=None, help="最多发布多少本书(调试用)")
+    parser.add_argument("--force", action="store_true", help="忽略内容 hash,强制重写页面")
+    parser.add_argument("--skip-stats", action="store_true", help="跳过阅读统计页")
+    args = parser.parse_args()
+
+    ids = read_json(IDS_FILE)
+    database_id = os.getenv("NOTION_DATABASE_ID") or _id_from_file(ids, "databaseId")
+    stats_page_id = os.getenv("NOTION_STATS_PAGE_ID") or _id_from_file(ids, "statsPageId")
+    token = os.getenv("NOTION_TOKEN")
+
+    if not args.dry_run:
+        if not token:
+            print("❌ 需要设置环境变量 NOTION_TOKEN（--dry-run 不需要）")
+            return
+        if not database_id:
+            print("❌ 缺少 databaseId：先运行 notion_setup.py，或设置 NOTION_DATABASE_ID")
+            return
+
+    dataset = load_dataset(DATA_DIR)
+    if dataset is None:
+        return
+    stats = read_json(DATA_DIR / "stats.json")
+    state = read_json(MAP_FILE)
+    if not isinstance(state, dict):
+        state = {}
+
+    options = PublishOptions(
+        layout=load_layout(LAYOUT_FILE),
+        database_id=database_id,
+        stats_page_id=stats_page_id,
+        map_path=MAP_FILE,
+        dry_run=args.dry_run,
+        force=args.force,
+        only_books=args.book,
+        limit=args.limit,
+    )
+    client = None if args.dry_run else make_client(token)
+
+    print("📤 发布书籍页面...")
+    counters = publish_books(client, dataset, options, state)
+    print(
+        f"   新建 {counters['created']}，更新 {counters['updated']}，"
+        f"跳过 {counters['skipped']}，失败 {counters['failed']}"
+    )
+    if not args.skip_stats:
+        publish_stats(client, dataset, stats if isinstance(stats, dict) else None, options, state)
+
+
+if __name__ == "__main__":
+    main()
