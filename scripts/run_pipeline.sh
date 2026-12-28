@@ -7,8 +7,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# launchd 给的 PATH 很精简，把 uv 所在目录加进来
-export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# systemd/launchd 的环境变量很精简（系统级 unit 可能没有 HOME），所以都做兜底
+export PATH="${HOME:-/root}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
 
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') 开始 ====="
 uv run python weread_official_sync.py
