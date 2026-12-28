@@ -16,6 +16,7 @@ weread_raw_json/
 notes.json
 weread_synckeys.json
 weread_stats.json
+weread_shelf.json
 data/
 chroma_db/
 __pycache__/

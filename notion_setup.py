@@ -61,22 +61,55 @@ def create_stats_page(client: Any, parent_page_id: str, layout: dict[str, Any]) 
     return response["id"]
 
 
+def add_missing_properties(client: Any, database_id: str, layout: dict[str, Any]) -> list[str]:
+    """给已有 database 补齐缺失的属性列（例如新加的「读完」「最近阅读时间」）。
+
+    notion-client 3.1.0 的 databases.update 不转发 properties（那是给 2025-09 数据源
+    版本准备的），所以这里固定 2022-06-28 版本，用 client.request 直接 PATCH。
+
+    Args:
+        client: Notion 客户端。
+        database_id: 已有数据库 id。
+        layout: 布局配置（属性的目标 schema）。
+
+    Returns:
+        本次新增的属性名列表。
+    """
+    database = client.databases.retrieve(database_id=database_id)
+    existing = set((database.get("properties") or {}).keys())
+    wanted = database_properties(layout)
+    missing = {name: schema for name, schema in wanted.items() if name not in existing}
+    if not missing:
+        return []
+    client.request(f"databases/{database_id}", "PATCH", body={"properties": missing})
+    return list(missing)
+
+
 def main() -> None:
     """命令行入口。"""
     token = os.getenv("NOTION_TOKEN")
-    parent_page_id = os.getenv("NOTION_PARENT_PAGE_ID")
-    if not token or not parent_page_id:
-        print("❌ 需要设置环境变量 NOTION_TOKEN 和 NOTION_PARENT_PAGE_ID")
-        print("   parent page id 在目标页面 URL 末尾（32 位，可含连字符）")
+    if not token:
+        print("❌ 需要设置环境变量 NOTION_TOKEN")
         return
+
+    client = make_client(token)
+    layout = load_layout(LAYOUT_FILE)
 
     existing = read_json(IDS_FILE)
     if isinstance(existing, dict) and existing.get("databaseId"):
-        print(f"⚠️ {IDS_FILE} 里已有 databaseId，为避免重复建库已停止；确需重建请先删掉该文件")
+        added = add_missing_properties(client, existing["databaseId"], layout)
+        if added:
+            print(f"✅ 已给已有数据库补属性: {', '.join(added)}")
+        else:
+            print("✅ 数据库属性已是最新，无需处理")
         return
 
-    layout = load_layout(LAYOUT_FILE)
-    client = make_client(token)
+    parent_page_id = os.getenv("NOTION_PARENT_PAGE_ID")
+    if not parent_page_id:
+        print("❌ 首次运行需要设置 NOTION_PARENT_PAGE_ID")
+        print("   parent page id 在目标页面 URL 末尾（32 位，可含连字符）")
+        return
+
     database_id = create_database(client, parent_page_id, layout)
     stats_page_id = create_stats_page(client, parent_page_id, layout)
     write_json_atomic(

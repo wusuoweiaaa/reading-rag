@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import weread_official_sync as sync
-from tests.factories import make_asset, make_notebook_item
+from tests.factories import make_asset, make_notebook_item, make_shelf_book
 
 FIXED_NOW = 1_766_937_600
 
@@ -252,3 +252,99 @@ def test_stats_years_limited_to_recent_years() -> None:
     """注册很早时也只回溯最近 MAX_STATS_YEARS 年。"""
     years = sync.stats_years({"registTime": 1_420_070_400}, current_year=2026)  # 2015 年注册
     assert years == [2022, 2023, 2024, 2025, 2026]
+
+
+def test_fetch_shelf_returns_books(monkeypatch: Any) -> None:
+    """fetch_shelf 调 /shelf/sync 并返回 books 数组。"""
+    called: list[str] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        called.append(api_name)
+        return {"books": [make_shelf_book()], "albums": []}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    shelf_books = sync.fetch_shelf()
+
+    assert called == ["/shelf/sync"]
+    assert [book["bookId"] for book in shelf_books or []] == ["2002"]
+
+
+def test_fetch_progress_returns_book_field(monkeypatch: Any) -> None:
+    """fetch_progress 调 /book/getprogress 并返回 book 字段。"""
+    calls: list[dict[str, Any]] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append({"api_name": api_name, "params": dict(params or {})})
+        return {"book": {"progress": 100, "finishTime": 1700000500}}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    progress = sync.fetch_progress("2002")
+
+    assert progress == {"progress": 100, "finishTime": 1700000500}
+    assert calls == [{"api_name": "/book/getprogress", "params": {"bookId": "2002"}}]
+
+
+def test_sync_shelf_backfills_only_finished_books_without_notes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """只给「读完且无笔记」的书补进度；有笔记的、没读完的书都不调 getprogress。"""
+    shelf_file = tmp_path / "weread_shelf.json"
+    monkeypatch.setattr(sync, "SHELF_FILE", shelf_file)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    progress_calls: list[str] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if api_name == "/shelf/sync":
+            return {
+                "books": [
+                    make_shelf_book(book_id="1001", finish_reading=1),  # 有笔记
+                    make_shelf_book(book_id="2002", finish_reading=1),  # 读完且无笔记 → 补
+                    make_shelf_book(book_id="3003", finish_reading=0),  # 没读完 → 不补
+                ]
+            }
+        progress_calls.append(str((params or {}).get("bookId")))
+        return {"book": {"progress": 100}}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    result = sync.sync_shelf({"1001"})
+
+    assert result is not None
+    assert len(result["books"]) == 3
+    assert sorted(result["progress"]) == ["2002"]
+    assert progress_calls == ["2002"]
+
+
+def test_sync_shelf_reuses_cached_progress_when_unchanged(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """上次补过且 readUpdateTime 没变的书直接复用缓存，不再请求 getprogress。"""
+    shelf_file = tmp_path / "weread_shelf.json"
+    shelf_book = make_shelf_book(book_id="2002", finish_reading=1, read_update_time=1700000500)
+    shelf_file.write_text(
+        json.dumps(
+            {
+                "fetched_at": 1,
+                "books": [shelf_book],
+                "progress": {"2002": {"progress": 100}},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sync, "SHELF_FILE", shelf_file)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if api_name == "/shelf/sync":
+            return {"books": [shelf_book]}
+        raise AssertionError("命中缓存时不应该再调 /book/getprogress")
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    result = sync.sync_shelf(set())
+
+    assert result is not None
+    assert result["progress"] == {"2002": {"progress": 100}}

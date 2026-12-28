@@ -19,6 +19,7 @@ from jsonio import read_json, write_json_atomic
 
 RAW_DIR = Path(os.getenv("WEREAD_RAW_DIR", "./weread_raw_json"))
 STATS_FILE = Path(os.getenv("WEREAD_STATS_FILE", "./weread_stats.json"))
+SHELF_FILE = Path(os.getenv("WEREAD_SHELF_FILE", "./weread_shelf.json"))
 DATA_DIR = Path(os.getenv("WEREAD_DATA_DIR", "./data"))
 OUTPUT_FILE = Path(os.getenv("WEREAD_NOTES_FILE", "./notes.json"))
 
@@ -252,11 +253,14 @@ def _chapter_idx(indices: dict[int, int], chapter_uid: Any, fallback: Any) -> in
     return indices.get(key) if key is not None else None
 
 
-def build_book(data: dict[str, Any]) -> Book:
-    """把单本书的原始 asset 转成规范化 Book。
+def build_book(
+    data: dict[str, Any], shelf_book: dict[str, Any] | None = None
+) -> Book:
+    """把单本有笔记的书的原始 asset 转成规范化 Book。
 
     Args:
         data: 原始 asset dict。
+        shelf_book: 书架里同一本书的条目（有就用它补读完状态/最近阅读时间）。
 
     Returns:
         校验过的 Book 模型。
@@ -272,6 +276,9 @@ def build_book(data: dict[str, Any]) -> Book:
     reviews = data.get("my_independent_notes") or []
     chapters = data.get("book_chapters") or []
     sort_ts = item.get("sort")
+    reading_progress = item.get("readingProgress")
+    finish_reading = (shelf_book or {}).get("finishReading")
+    read_update_time = (shelf_book or {}).get("readUpdateTime")
     return Book(
         bookId=str(book.get("bookId") or item.get("bookId") or ""),
         title=book.get("title", "未知书名"),
@@ -280,18 +287,93 @@ def build_book(data: dict[str, Any]) -> Book:
         cover=book.get("cover", ""),
         categories=categories,
         publishTime=book.get("publishTime"),
-        readingProgress=int(item.get("readingProgress") or 0),
+        readingProgress=int(reading_progress) if reading_progress is not None else None,
         markedStatus=int(item.get("markedStatus") or 0),
         noteCount=int(item.get("noteCount") or 0),
         reviewCount=int(item.get("reviewCount") or 0),
         bookmarkCount=int(item.get("bookmarkCount") or 0),
         sort=int(sort_ts or 0),
         lastNoteTime=ts_to_str(sort_ts),
+        hasNotes=True,
+        inShelf=shelf_book is not None,
+        finishReading=int(finish_reading) if finish_reading is not None else None,
+        readUpdateTime=int(read_update_time) if read_update_time else None,
+        lastReadTime=ts_to_str(read_update_time),
         highlightCount=len(bookmarks),
         thoughtCount=len(reviews),
         chapterCount=len(chapters),
         hasChapters="book_chapters" in data,
     )
+
+
+def build_shelf_book(
+    shelf_book: dict[str, Any], progress: dict[str, Any] | None = None
+) -> Book:
+    """把书架里「没有笔记」的书转成规范化 Book。
+
+    书架条目没有阅读进度百分比；只有补过 /book/getprogress 的书才有 progress，
+    没有时 readingProgress 保持 None（未知），不要写成 0 误导。
+
+    Args:
+        shelf_book: weread_shelf.json 里的书架条目。
+        progress: 该书 /book/getprogress 的 book 字段（可选）。
+
+    Returns:
+        校验过的 Book 模型。
+    """
+    read_update_time = shelf_book.get("readUpdateTime")
+    progress_value = (progress or {}).get("progress")
+    category = shelf_book.get("category")
+    return Book(
+        bookId=str(shelf_book.get("bookId") or ""),
+        title=shelf_book.get("title") or "未知书名",
+        author=shelf_book.get("author") or "",
+        cover=shelf_book.get("cover") or "",
+        categories=[str(category)] if category else [],
+        readingProgress=int(progress_value) if progress_value is not None else None,
+        hasNotes=False,
+        inShelf=True,
+        finishReading=int(shelf_book.get("finishReading") or 0),
+        readUpdateTime=int(read_update_time) if read_update_time else None,
+        lastReadTime=ts_to_str(read_update_time),
+    )
+
+
+def build_books(
+    assets: list[dict[str, Any]], shelf_raw: dict[str, Any] | None
+) -> list[Book]:
+    """合并有笔记的书和书架书（按 bookId 去重，有笔记的数据优先）。
+
+    Args:
+        assets: 原始 book json 内容列表（有笔记的书）。
+        shelf_raw: weread_shelf.json 内容（可能没有）。
+
+    Returns:
+        Book 列表：先是有笔记的书，再是按最近阅读时间倒序的无笔记书架书。
+    """
+    shelf_books = (shelf_raw or {}).get("books") or []
+    progress_by_book = (shelf_raw or {}).get("progress") or {}
+    shelf_by_id: dict[str, dict[str, Any]] = {}
+    for shelf_book in shelf_books:
+        book_id = str(shelf_book.get("bookId") or "")
+        if book_id:
+            shelf_by_id[book_id] = shelf_book
+
+    books: list[Book] = []
+    notebook_ids: set[str] = set()
+    for asset in assets:
+        book_id = _asset_book_id(asset)
+        notebook_ids.add(book_id)
+        books.append(build_book(asset, shelf_by_id.get(book_id)))
+
+    shelf_only = [
+        build_shelf_book(shelf_book, progress_by_book.get(book_id))
+        for book_id, shelf_book in shelf_by_id.items()
+        if book_id not in notebook_ids
+    ]
+    shelf_only.sort(key=lambda book: book.readUpdateTime or 0, reverse=True)
+    books.extend(shelf_only)
+    return books
 
 
 def build_highlights(assets: list[dict[str, Any]]) -> list[Highlight]:
@@ -442,23 +524,30 @@ def normalize() -> None:
     flat_notes, skipped, deduped = build_flat_notes(assets)
     write_json_atomic(OUTPUT_FILE, flat_notes, indent=2)
 
-    books = [build_book(asset) for asset in assets]
+    shelf_raw = read_json(SHELF_FILE)
+    books = build_books(assets, shelf_raw if isinstance(shelf_raw, dict) else None)
     highlights = build_highlights(assets)
     thoughts = build_thoughts(assets)
     stats_raw = read_json(STATS_FILE)
     stats = build_stats(stats_raw if isinstance(stats_raw, dict) else None)
 
+    books_with_notes = sum(1 for book in books if book.hasNotes)
     generated_at = datetime.now(CST)
     meta = DataMeta(
         schemaVersion=SCHEMA_VERSION,
         generatedAt=generated_at.strftime("%Y-%m-%d %H:%M:%S"),
         counts={
             "books": len(books),
+            "booksWithNotes": books_with_notes,
             "highlights": len(highlights),
             "thoughts": len(thoughts),
             "statsYears": len(stats.byYear) if stats else 0,
         },
-        sources={"rawDir": str(RAW_DIR), "statsFile": str(STATS_FILE)},
+        sources={
+            "rawDir": str(RAW_DIR),
+            "shelfFile": str(SHELF_FILE),
+            "statsFile": str(STATS_FILE),
+        },
     )
 
     write_json_atomic(
@@ -491,6 +580,7 @@ def normalize() -> None:
     print(f"   扁平笔记: {OUTPUT_FILE}")
     print(
         f"   分层数据: {DATA_DIR}/ (books {len(books)} 本, "
+        f"其中无笔记 {len(books) - books_with_notes} 本, "
         f"highlights {len(highlights)} 条, thoughts {len(thoughts)} 条)"
     )
 

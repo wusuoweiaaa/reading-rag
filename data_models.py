@@ -12,7 +12,11 @@ SCHEMA_VERSION = 1
 
 
 class Book(BaseModel):
-    """一本有笔记的书的规范化信息。"""
+    """一本书的规范化信息。
+
+    有笔记的书来自 /user/notebooks（hasNotes=True）；没有笔记的书来自书架（hasNotes=False），
+    两条来源按 bookId 合并，有笔记的数据优先。
+    """
 
     bookId: str = Field(..., description="微信读书书籍 ID")
     title: str = Field(..., description="书名")
@@ -21,13 +25,28 @@ class Book(BaseModel):
     cover: str = Field("", description="封面图片 URL")
     categories: list[str] = Field(default_factory=list, description="分类名称列表")
     publishTime: str | None = Field(None, description="出版时间")
-    readingProgress: int = Field(0, description="阅读进度百分比 0-100")
-    markedStatus: int = Field(0, description="1=读完，0=在读")
+    readingProgress: int | None = Field(
+        None, description="阅读进度百分比 0-100；无笔记且未补进度时为 None（未知）"
+    )
+    markedStatus: int = Field(
+        0, description="笔记本概览里的原始 markedStatus（取值 1-4，含义不可靠）"
+    )
     noteCount: int = Field(0, description="划线条数（笔记本概览口径）")
     reviewCount: int = Field(0, description="想法/点评条数（笔记本概览口径）")
     bookmarkCount: int = Field(0, description="书签数（导出口径不含书签内容）")
     sort: int = Field(0, description="最近笔记时间（Unix 时间戳）")
     lastNoteTime: str | None = Field(None, description="最近笔记时间（北京时间 YYYY-MM-DD HH:MM）")
+    hasNotes: bool = Field(True, description="是否有阅读笔记（划线或想法）")
+    inShelf: bool = Field(False, description="是否在书架里")
+    finishReading: int | None = Field(
+        None, description="书架口径是否读完：1=读完，0=未读完，None=不在书架/未知"
+    )
+    readUpdateTime: int | None = Field(
+        None, description="最近阅读时间（Unix 时间戳，书架口径）"
+    )
+    lastReadTime: str | None = Field(
+        None, description="最近阅读时间（北京时间 YYYY-MM-DD HH:MM）"
+    )
     highlightCount: int = Field(0, description="本地实际导出的划线条数")
     thoughtCount: int = Field(0, description="本地实际导出的想法条数")
     chapterCount: int = Field(0, description="本地实际导出的章节数")

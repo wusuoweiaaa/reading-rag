@@ -14,7 +14,7 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
-from jsonio import write_json_atomic
+from jsonio import read_json, write_json_atomic
 
 load_dotenv()
 
@@ -30,6 +30,7 @@ HEADERS = {
 SAVE_DIR = Path(os.getenv("WEREAD_RAW_DIR", "./weread_raw_json"))
 SYNCKEY_FILE = Path(os.getenv("WEREAD_SYNCKEY_FILE", "./weread_synckeys.json"))
 STATS_FILE = Path(os.getenv("WEREAD_STATS_FILE", "./weread_stats.json"))
+SHELF_FILE = Path(os.getenv("WEREAD_SHELF_FILE", "./weread_shelf.json"))
 DUPLICATE_DIR = SAVE_DIR / "_duplicates"  # 历史重复文件备份到这里
 NOTEBOOK_PAGE_SIZE = 200  # 笔记本列表每页条数
 SKILL_VERSION = "1.0.3"   # 网关要求上报的 skill 版本
@@ -187,6 +188,93 @@ def fetch_notebooks() -> list[dict[str, Any]]:
             break
         time.sleep(REQUEST_INTERVAL)
     return all_books
+
+
+def fetch_shelf() -> list[dict[str, Any]] | None:
+    """抓取书架上的电子书列表（/shelf/sync，一次返回全部）。
+
+    Returns:
+        书架 books 数组；接口失败返回 None。
+    """
+    data = call_gateway("/shelf/sync")
+    if not data:
+        return None
+    return data.get("books", [])
+
+
+def fetch_progress(book_id: str) -> dict[str, Any] | None:
+    """抓取某本书的阅读进度（/book/getprogress）。
+
+    注意：progress 是 0-100 的整数，1 表示 1%，只有 100 才代表读完。
+
+    Args:
+        book_id: 书籍 ID。
+
+    Returns:
+        进度 dict（progress/updateTime/recordReadingTime/finishTime/isStartReading）；
+        失败返回 None。
+    """
+    data = call_gateway("/book/getprogress", {"bookId": book_id})
+    if not data:
+        return None
+    return data.get("book") or {}
+
+
+def sync_shelf(notebook_ids: set[str]) -> dict[str, Any] | None:
+    """抓书架，并给「读完但没笔记」的书补阅读进度。
+
+    有笔记的书用 /user/notebooks 里的 readingProgress 就够了；书架书本身没有进度字段，
+    只对 finishReading=1 的书逐本调 /book/getprogress；上次已补过且书目信息没变的直接复用缓存。
+
+    Args:
+        notebook_ids: 有笔记的 bookId 集合。
+
+    Returns:
+        {"fetched_at", "books", "progress"}；书架接口失败返回 None。
+    """
+    previous = read_json(SHELF_FILE)
+    if not isinstance(previous, dict):
+        previous = {}
+    previous_progress = previous.get("progress") or {}
+    previous_books = {
+        str(book.get("bookId") or ""): book for book in previous.get("books") or []
+    }
+
+    print("\n📚 抓取书架...")
+    shelf_books = fetch_shelf()
+    if shelf_books is None:
+        print("   ⚠️ 书架接口失败，跳过")
+        return None
+    time.sleep(REQUEST_INTERVAL)
+
+    progress: dict[str, dict[str, Any]] = {}
+    fetched = 0
+    for shelf_book in shelf_books:
+        book_id = str(shelf_book.get("bookId") or "")
+        if not book_id or book_id in notebook_ids:
+            continue
+        if shelf_book.get("finishReading") != 1:
+            continue
+        cached = previous_progress.get(book_id)
+        cached_book = previous_books.get(book_id) or {}
+        unchanged = (
+            cached
+            and cached_book.get("readUpdateTime") == shelf_book.get("readUpdateTime")
+        )
+        if unchanged:
+            progress[book_id] = cached
+            continue
+        payload = fetch_progress(book_id)
+        time.sleep(REQUEST_INTERVAL)
+        if payload:
+            progress[book_id] = payload
+            fetched += 1
+
+    print(
+        f"   ✓ 书架 {len(shelf_books)} 本,读完且无笔记补进度 {fetched} 本"
+        f"(缓存 {len(progress) - fetched} 本)"
+    )
+    return {"fetched_at": int(time.time()), "books": shelf_books, "progress": progress}
 
 
 def fetch_readdata(mode: str, base_time: int = 0) -> dict[str, Any] | None:
@@ -529,6 +617,15 @@ def sync_all_notes(
     cleanup_duplicate_files()
     save_synckeys(synckeys)
 
+    notebook_ids = {
+        str((item.get("book") or {}).get("bookId") or "")
+        for item in books
+        if (item.get("book") or {}).get("bookId")
+    }
+    shelf = sync_shelf(notebook_ids)
+    if shelf is not None:
+        write_json_atomic(SHELF_FILE, shelf, indent=2)
+
     print("\n📊 抓取阅读统计...")
     stats = fetch_reading_stats()
     write_json_atomic(STATS_FILE, stats, indent=2)
@@ -542,7 +639,7 @@ def sync_all_notes(
         print("   ⚠️ 阅读统计为空,请检查 /readdata/detail 返回")
 
     print(f"\n🎉 同步完成: 更新 {updated_books} 本,跳过 {skipped_books} 本(未变化)")
-    print(f"   原始数据 {SAVE_DIR}/,游标 {SYNCKEY_FILE},统计 {STATS_FILE}")
+    print(f"   原始数据 {SAVE_DIR}/,游标 {SYNCKEY_FILE},统计 {STATS_FILE},书架 {SHELF_FILE}")
 
 
 def main() -> None:

@@ -42,6 +42,8 @@ DEFAULT_LAYOUT: dict[str, Any] = {
         "highlightCount": "划线数",
         "thoughtCount": "想法数",
         "lastNoteTime": "最近笔记时间",
+        "finishReading": "读完",
+        "lastReadTime": "最近阅读时间",
     },
     "showCover": True,
     "showTimestamps": False,
@@ -221,14 +223,16 @@ def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
         names["highlightCount"]: {"number": {"format": "number"}},
         names["thoughtCount"]: {"number": {"format": "number"}},
         names["lastNoteTime"]: {"date": {}},
+        names["finishReading"]: {"checkbox": {}},
+        names["lastReadTime"]: {"date": {}},
     }
 
 
 def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, Any]:
     """把一本 book 转成 Notion page properties。
 
-    注意：markedStatus 实际取值 1-4 且与阅读进度不自洽，无法可靠映射成「读完/在读」，
-    所以这里不放状态属性（只放阅读进度）。
+    「读完」用书架口径的 finishReading（1=读完），不要用 notebook 的 markedStatus
+    （实测取值 1-4 且与阅读进度不自洽）；没有笔记的书 readingProgress 可能是 None（未知）。
 
     Args:
         book: data/books.json 里的一条记录。
@@ -245,14 +249,19 @@ def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, A
         names["categories"]: {
             "multi_select": [{"name": name} for name in category_names]
         },
-        names["progress"]: {"number": book.get("readingProgress", 0)},
+        names["progress"]: {"number": book.get("readingProgress")},
         names["highlightCount"]: {"number": book.get("highlightCount", 0)},
         names["thoughtCount"]: {"number": book.get("thoughtCount", 0)},
         names["lastNoteTime"]: {"date": None},
+        names["finishReading"]: {"checkbox": book.get("finishReading") == 1},
+        names["lastReadTime"]: {"date": None},
     }
     note_time = iso_time(book.get("lastNoteTime"))
     if note_time:
         properties[names["lastNoteTime"]] = {"date": {"start": note_time}}
+    read_time = iso_time(book.get("lastReadTime"))
+    if read_time:
+        properties[names["lastReadTime"]] = {"date": {"start": read_time}}
     return properties
 
 
@@ -454,8 +463,11 @@ def build_book_blocks(
     Returns:
         Notion block 列表（顶层）。
     """
+    progress = book.get("readingProgress")
+    progress_text = f"阅读进度 {progress}%" if progress is not None else "阅读进度未知"
+    read_state = "已读完" if book.get("finishReading") == 1 else progress_text
     summary = (
-        f"{book.get('author') or '未知作者'} ｜ 阅读进度 {book.get('readingProgress', 0)}% ｜ "
+        f"{book.get('author') or '未知作者'} ｜ {read_state} ｜ "
         f"划线 {book.get('highlightCount', 0)} 条 · 想法 {book.get('thoughtCount', 0)} 条"
     )
     blocks: list[dict[str, Any]] = [_text_block("paragraph", summary)]
@@ -503,10 +515,12 @@ def build_stats_blocks(
     overall = stats.get("overall") or {}
     blocks: list[dict[str, Any]] = [_text_block("heading_2", "阅读总览")]
 
+    books_with_notes = sum(1 for book in books if book.get("hasNotes", True))
     overview_parts = [
         f"累计阅读 {format_duration(overall.get('totalReadTime'))}",
         f"阅读 {overall.get('readDays', 0)} 天",
-        f"有笔记的书 {len(books)} 本",
+        f"有笔记的书 {books_with_notes} 本",
+        f"书架 {len(books)} 本",
     ]
     if overall.get("dayAverageReadTime"):
         overview_parts.append(f"日均 {format_duration(overall.get('dayAverageReadTime'))}")

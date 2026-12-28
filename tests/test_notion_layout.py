@@ -84,6 +84,8 @@ def test_database_properties_use_layout_names() -> None:
     assert properties[names["categories"]]["multi_select"] == {"options": []}
     assert properties[names["progress"]] == {"number": {"format": "number"}}
     assert properties[names["lastNoteTime"]] == {"date": {}}
+    assert properties[names["finishReading"]] == {"checkbox": {}}
+    assert properties[names["lastReadTime"]] == {"date": {}}
 
 
 def test_page_properties_maps_book_fields() -> None:
@@ -113,6 +115,24 @@ def test_page_properties_maps_book_fields() -> None:
     assert properties[names["lastNoteTime"]] == {
         "date": {"start": "2023-11-15T06:13:00+08:00"}
     }
+    assert properties[names["finishReading"]] == {"checkbox": False}
+    assert properties[names["lastReadTime"]] == {
+        "date": {"start": "2023-11-15T06:13:00+08:00"}
+    }
+
+
+def test_page_properties_marks_finished_book_and_unknown_progress() -> None:
+    """finishReading=1 → 读完勾选；readingProgress=None → 进度留空。"""
+    layout = load_layout(None)
+
+    properties = page_properties(
+        make_book(finish_reading=1, reading_progress=None, last_read_time=None), layout
+    )
+
+    names = layout["properties"]
+    assert properties[names["finishReading"]] == {"checkbox": True}
+    assert properties[names["progress"]] == {"number": None}
+    assert properties[names["lastReadTime"]] == {"date": None}
 
 
 def test_page_properties_without_last_note_time_has_null_date() -> None:
@@ -180,6 +200,37 @@ def test_group_chapters_attaches_thoughts_and_collects_leftovers() -> None:
     last = chapters[2]
     assert last["items"][0]["highlight"] is None
     assert [thought["reviewId"] for thought in last["items"][0]["thoughts"]] == ["t_book"]
+
+
+def test_build_book_blocks_summary_for_no_notes_book() -> None:
+    """无笔记的书只有一行摘要：未知进度显示「阅读进度未知」，读完显示「已读完」。"""
+    unknown = build_book_blocks(
+        make_book(
+            reading_progress=None,
+            has_notes=False,
+            highlight_count=0,
+            thought_count=0,
+        ),
+        [],
+        [],
+        load_layout(None),
+    )
+    finished = build_book_blocks(
+        make_book(
+            reading_progress=30,
+            finish_reading=1,
+            has_notes=False,
+            highlight_count=0,
+            thought_count=0,
+        ),
+        [],
+        [],
+        load_layout(None),
+    )
+
+    assert len(unknown) == 1
+    assert "阅读进度未知" in _block_text(unknown[0])
+    assert "已读完" in _block_text(finished[0])
 
 
 def test_build_book_blocks_renders_summary_and_chapter_toggle() -> None:
@@ -267,13 +318,15 @@ def test_build_book_blocks_appends_timestamps_when_enabled() -> None:
 
 
 def test_build_stats_blocks_renders_overview_years_and_image() -> None:
-    """统计页包含总览、排行、年度时长和热力图图片。"""
-    blocks = build_stats_blocks(make_stats(), [make_book()], load_layout(None), "upload_1")
+    """统计页包含总览、排行、年度时长和热力图图片；区分有笔记的书与书架总数。"""
+    books = [make_book(), make_book(book_id="2002", title="无笔记的书", has_notes=False)]
+    blocks = build_stats_blocks(make_stats(), books, load_layout(None), "upload_1")
 
     joined = "\n".join(_block_text(block) for block in blocks if block["type"] != "image")
     assert "累计阅读 2 小时" in joined
     assert "阅读 12 天" in joined
     assert "有笔记的书 1 本" in joined
+    assert "书架 2 本" in joined
     assert "读过：3本" in joined
     assert "偏好分类：文学、技术" in joined
     assert "偏好时段：偏好夜间阅读" in joined

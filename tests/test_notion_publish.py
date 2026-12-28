@@ -134,6 +134,23 @@ def test_publish_books_creates_page_and_saves_map(tmp_path: Path) -> None:
     assert saved["1001"]["pageId"] == "page_1"
 
 
+def test_publish_books_creates_page_for_book_without_notes(tmp_path: Path) -> None:
+    """无笔记的书也能发布：页面正文只有摘要，没有章节 toggle。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    dataset = _dataset(
+        books=[make_book(book_id="2002", title="无笔记的书", has_notes=False, reading_progress=None)],
+        highlights={},
+        thoughts={},
+    )
+
+    counters = publish_books(client, dataset, options, {})
+
+    assert counters["created"] == 1
+    created = client.pages_created[0]
+    assert [child["type"] for child in created["children"]] == ["paragraph"]
+
+
 def test_publish_books_skips_unchanged(tmp_path: Path) -> None:
     """内容没变时跳过，不产生任何 Notion 调用。"""
     client = FakeClient()

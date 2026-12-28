@@ -142,11 +142,15 @@ def make_book(
     title: str = "测试书",
     author: str = "测试作者",
     categories: list[str] | None = None,
-    reading_progress: int = 50,
+    reading_progress: int | None = 50,
     highlight_count: int = 1,
     thought_count: int = 1,
     last_note_time: str | None = "2023-11-15 06:13",
     cover: str = "https://example.com/cover.jpg",
+    has_notes: bool = True,
+    in_shelf: bool = True,
+    finish_reading: int = 0,
+    last_read_time: str | None = "2023-11-15 06:13",
 ) -> dict[str, Any]:
     """构造 data/books.json 里的一条记录。"""
     return {
@@ -164,10 +168,38 @@ def make_book(
         "bookmarkCount": 0,
         "sort": 1700000000,
         "lastNoteTime": last_note_time,
+        "hasNotes": has_notes,
+        "inShelf": in_shelf,
+        "finishReading": finish_reading,
+        "readUpdateTime": 1700000000,
+        "lastReadTime": last_read_time,
         "highlightCount": highlight_count,
         "thoughtCount": thought_count,
         "chapterCount": 1,
         "hasChapters": True,
+    }
+
+
+def make_shelf_book(
+    book_id: str = "2002",
+    title: str = "无笔记的书",
+    author: str = "书架作者",
+    finish_reading: int = 0,
+    read_update_time: int = 1700000500,
+    category: str | None = None,
+) -> dict[str, Any]:
+    """构造 weread_shelf.json 里的书架条目。"""
+    return {
+        "bookId": book_id,
+        "title": title,
+        "author": author,
+        "cover": "https://example.com/shelf.jpg",
+        "category": category,
+        "readUpdateTime": read_update_time,
+        "finishReading": finish_reading,
+        "updateTime": 1700000000,
+        "secret": 0,
+        "isTop": 0,
     }
 
 

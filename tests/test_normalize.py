@@ -14,6 +14,7 @@ from tests.factories import (
     make_chapter,
     make_notebook_item,
     make_review,
+    make_shelf_book,
     make_stats_raw,
 )
 
@@ -168,6 +169,77 @@ def test_build_book_maps_metadata_and_counts() -> None:
     assert book.lastNoteTime == "2023-11-15 06:13"
 
 
+def test_build_book_marks_has_notes_and_shelf_metadata() -> None:
+    """有笔记的书默认 hasNotes=True；传入书架条目时补上读完状态/最近阅读时间。"""
+    item = make_notebook_item(note_count=1, review_count=1)
+    asset = make_asset(item=item)
+    shelf_book = make_shelf_book(book_id="1001", finish_reading=1, read_update_time=1700000500)
+
+    book = norm.build_book(asset, shelf_book)
+
+    assert book.hasNotes is True
+    assert book.inShelf is True
+    assert book.finishReading == 1
+    assert book.readUpdateTime == 1700000500
+    assert book.lastReadTime == "2023-11-15 06:21"
+
+
+def test_build_shelf_book_uses_backfilled_progress() -> None:
+    """补过进度的无笔记书带上 readingProgress，默认无笔记/在书架。"""
+    shelf_book = make_shelf_book(book_id="2002", finish_reading=1, category="文学")
+
+    book = norm.build_shelf_book(shelf_book, {"progress": 42})
+
+    assert book.bookId == "2002"
+    assert book.title == "无笔记的书"
+    assert book.readingProgress == 42
+    assert book.categories == ["文学"]
+    assert book.hasNotes is False
+    assert book.inShelf is True
+    assert book.finishReading == 1
+    assert book.highlightCount == 0
+    assert book.thoughtCount == 0
+
+
+def test_build_shelf_book_without_progress_leaves_progress_none() -> None:
+    """没补进度的无笔记书 readingProgress 是 None（未知，不是 0）。"""
+    book = norm.build_shelf_book(make_shelf_book(book_id="2002", read_update_time=0), None)
+    assert book.readingProgress is None
+    assert book.readUpdateTime is None
+    assert book.lastReadTime is None
+
+
+def test_build_books_merges_dedupes_and_sorts_shelf_only_books() -> None:
+    """有笔记的书优先；无笔记的书按最近阅读时间倒序追加；进度按 bookId 挂上。"""
+    assets = [make_asset(book_id="1001")]
+    shelf_raw = {
+        "books": [
+            make_shelf_book(book_id="1001", finish_reading=1),
+            make_shelf_book(book_id="2002", read_update_time=1700000500),
+            make_shelf_book(book_id="2003", read_update_time=1800000000),
+        ],
+        "progress": {"2002": {"progress": 30}},
+    }
+
+    books = norm.build_books(assets, shelf_raw)
+
+    assert [book.bookId for book in books] == ["1001", "2003", "2002"]
+    assert books[0].hasNotes is True
+    assert books[0].finishReading == 1
+    assert books[1].hasNotes is False
+    assert books[1].readingProgress is None
+    assert books[2].readingProgress == 30
+
+
+def test_build_books_without_shelf_keeps_notebook_books_only() -> None:
+    """没有 weread_shelf.json 时行为退回旧版：只有有笔记的书，inShelf=False。"""
+    books = norm.build_books([make_asset(book_id="1001")], None)
+
+    assert [book.bookId for book in books] == ["1001"]
+    assert books[0].inShelf is False
+    assert books[0].finishReading is None
+
+
 def test_build_stats_normalizes_daily_seconds() -> None:
     """每日秒数从各年 dailyReadTimes 与当月 readTimes 汇总（北京日期）。"""
     stats = norm.build_stats(
@@ -227,6 +299,7 @@ def test_normalize_writes_layered_files_and_notes(
 
     monkeypatch.setattr(norm, "RAW_DIR", raw_dir)
     monkeypatch.setattr(norm, "STATS_FILE", stats_file)
+    monkeypatch.setattr(norm, "SHELF_FILE", tmp_path / "missing_shelf.json")
     monkeypatch.setattr(norm, "DATA_DIR", data_dir)
     monkeypatch.setattr(norm, "OUTPUT_FILE", notes_file)
 
@@ -249,7 +322,13 @@ def test_normalize_writes_layered_files_and_notes(
     assert len(thoughts) == 1
     assert stats.dailyReadSeconds["2025-01-01"] == 1800
     assert meta.schemaVersion == SCHEMA_VERSION
-    assert meta.counts == {"books": 1, "highlights": 1, "thoughts": 1, "statsYears": 1}
+    assert meta.counts == {
+        "books": 1,
+        "booksWithNotes": 1,
+        "highlights": 1,
+        "thoughts": 1,
+        "statsYears": 1,
+    }
     assert len(notes) == 2
     assert notes[0]["type"] == "划线"
     assert not list(data_dir.glob("*.tmp"))
@@ -267,6 +346,7 @@ def test_normalize_skips_stats_when_raw_stats_missing(
 
     monkeypatch.setattr(norm, "RAW_DIR", raw_dir)
     monkeypatch.setattr(norm, "STATS_FILE", tmp_path / "missing_stats.json")
+    monkeypatch.setattr(norm, "SHELF_FILE", tmp_path / "missing_shelf.json")
     monkeypatch.setattr(norm, "DATA_DIR", data_dir)
     monkeypatch.setattr(norm, "OUTPUT_FILE", tmp_path / "notes.json")
 
