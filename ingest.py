@@ -1,43 +1,47 @@
-import json
-from sentence_transformers import SentenceTransformer
-import chromadb
+import os
+import requests, json, time
+from dotenv import load_dotenv
+load_dotenv()
 
-# 加载中文嵌入模型。第一次运行会自动下载。
-# bge-small 约 100MB,下载快、够用,适合第一周。想要更好效果换 BAAI/bge-large-zh-v1.5 或 BAAI/bge-m3。
+WEREAD_API_KEY = os.getenv("WEREAD_API_KEY")  # 填你的 key
+GATEWAY_URL = "https://i.weread.qq.com/api/agent/gateway"
+HEADERS = {"Authorization": f"Bearer {WEREAD_API_KEY}", "Content-Type": "application/json"}
 
-embedder = SentenceTransformer('BAAI/bge-small-zh-v1.5')
+def call(api_name, params=None):
+    payload = {"api_name": api_name}
+    if params: payload.update(params)
+    r = requests.post(GATEWAY_URL, json=payload, headers=HEADERS, timeout=30)
+    return r.json()
 
-with open("data/notes.json", encoding="utf-8") as f:
-    notes = json.load(f)
+# 1. 找《人都是要死的》的 bookId
+nb = call("/user/notebooks", {"count": 200})
+target_id = None
+for item in nb.get("books", []):
+    if item.get("book", {}).get("title") == "人都是要死的":
+        target_id = item["book"]["bookId"]
+        break
+print("bookId =", target_id)
 
-texts = [n["text"] for n in notes]
-print("读到的第一条正文：", repr(texts[0]))
+# 2. 第一页:看返回里到底有哪些 key,hasMore/synckey 长什么样
+page1 = call("/review/list/mine", {"bookid": target_id, "count": 100, "synckey": 0})
+print("第一页顶层字段:", list(page1.keys()))
+print("reviews 条数:", len(page1.get("reviews", [])))
+print("hasMore =", page1.get("hasMore"))
+print("synckey =", page1.get("synckey"))
+print("totalCount =", page1.get("totalCount"))
 
-# 把每条笔记变成一个向量。normalize=True 让向量长度归一,
-# 这样之后比较"方向"就等价于余弦相似度。
+# 3. 用第一页的 synckey 拉第二页,看是不是新的内容
+sk = page1.get("synckey")
+time.sleep(1)
+page2 = call("/review/list/mine", {"bookid": target_id, "count": 100, "synckey": sk})
+print("\n第二页 reviews 条数:", len(page2.get("reviews", [])))
+print("第二页 hasMore =", page2.get("hasMore"))
+print("第二页 synckey =", page2.get("synckey"))
 
-embeddings = embedder.encode(texts, normalize_embeddings=True)
-
-print(f"每条笔记被编码成{len(embeddings[0])}维向量")
-# 1. 初始化持久化客户端，指定数据存储的本地目录路径
-client = chromadb.PersistentClient(path="./chroma_db")
-
-# 2. 使用 get_or_create_collection 获取/创建集合
-try:
-    client.delete_collection("notes")
-except:
-    pass
-collection = client.get_or_create_collection(name="notes")
-
-collection.add(
-    ids=[f"note_{i}" for i in range(len(notes))],
-    embeddings=embeddings,
-    documents=texts,
-    metadatas=[{"book": n["book"], "chapter": n.get("chapter", "")} for n in notes],
-)
-
-check = collection.get(include=["documents", "metadatas"])
-
-print(f"已入库 {collection.count()}条笔记")
-
-print("第一条存进去的正文：",check["documents"][0])
+# 4. 关键:第二页的第一条,和第一页的第一条,是不是同一条?
+if page1.get("reviews") and page2.get("reviews"):
+    id1 = page1["reviews"][0].get("reviewId")
+    id2 = page2["reviews"][0].get("reviewId")
+    print("\n第一页首条 reviewId:", id1)
+    print("第二页首条 reviewId:", id2)
+    print("→ 两页内容不同?", id1 != id2)

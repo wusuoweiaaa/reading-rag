@@ -6,11 +6,15 @@ dist/
 wheels/
 *.egg-info
 
+
 # Virtual environments
-.venv
 .env
+.venv/
 .idea/
 
-#local
+weread_raw_json/
+notes.json
+weread_synckeys.json
 chroma_db/
-data/notes.json
+__pycache__/
+*.pyc
