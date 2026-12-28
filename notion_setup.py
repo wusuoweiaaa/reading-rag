@@ -21,6 +21,10 @@ LAYOUT_FILE = Path("notion_layout.json")
 def create_database(client: Any, parent_page_id: str, layout: dict[str, Any]) -> str:
     """在 parent page 下创建书籍 database。
 
+    注意：notion-client 3.1.0 的 databases.create 只转发 2025-09 数据源字段
+    （initial_data_source），不转发 2022-06-28 需要的 properties；所以这里用
+    client.request 直接 POST /databases。
+
     Args:
         client: Notion 客户端。
         parent_page_id: 父页面 id。
@@ -29,11 +33,12 @@ def create_database(client: Any, parent_page_id: str, layout: dict[str, Any]) ->
     Returns:
         新建 database 的 id。
     """
-    response = client.databases.create(
-        parent={"type": "page_id", "page_id": parent_page_id},
-        title=[{"type": "text", "text": {"content": layout["databaseTitle"]}}],
-        properties=database_properties(layout),
-    )
+    body = {
+        "parent": {"type": "page_id", "page_id": parent_page_id},
+        "title": [{"type": "text", "text": {"content": layout["databaseTitle"]}}],
+        "properties": database_properties(layout),
+    }
+    response = client.request("databases", "POST", body=body)
     return response["id"]
 
 

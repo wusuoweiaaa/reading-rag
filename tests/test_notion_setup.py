@@ -12,11 +12,13 @@ class FakeSetupClient:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
-        self.databases = types.SimpleNamespace(create=self._create_database)
+        self.requests: list[tuple[str, str, dict[str, Any]]] = []
         self.pages = types.SimpleNamespace(create=self._create_page)
 
-    def _create_database(self, **kwargs: Any) -> dict[str, Any]:
-        self.calls.append(("databases", kwargs))
+    def request(
+        self, path: str, method: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        self.requests.append((path, method, body or {}))
         return {"id": "db_new"}
 
     def _create_page(self, **kwargs: Any) -> dict[str, Any]:
@@ -25,17 +27,18 @@ class FakeSetupClient:
 
 
 def test_create_database_uses_layout_properties() -> None:
-    """建库使用 layout 里的标题和属性名。"""
+    """建库走 raw POST /databases，带上 layout 的标题和属性名。"""
     client = FakeSetupClient()
     layout = load_layout(None)
 
     database_id = create_database(client, "parent_1", layout)
 
     assert database_id == "db_new"
-    _, kwargs = client.calls[0]
-    assert kwargs["parent"] == {"type": "page_id", "page_id": "parent_1"}
-    assert kwargs["title"][0]["text"]["content"] == layout["databaseTitle"]
-    assert layout["properties"]["title"] in kwargs["properties"]
+    path, method, body = client.requests[0]
+    assert (path, method) == ("databases", "POST")
+    assert body["parent"] == {"type": "page_id", "page_id": "parent_1"}
+    assert body["title"][0]["text"]["content"] == layout["databaseTitle"]
+    assert layout["properties"]["title"] in body["properties"]
 
 
 def test_create_stats_page_uses_layout_title() -> None:
