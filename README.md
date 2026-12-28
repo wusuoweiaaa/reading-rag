@@ -105,12 +105,12 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 #    可选：weread_synckeys.json / weread_shelf.json / weread_stats.json / weread_raw_json/
 #    ⚠️ 游标和 raw 要么一起拷，要么都别拷（只拷游标会误判「未变化」而跳过）
 
-# 3. 安装定时任务（自动检测 systemd，没有则写 cron）
+# 3. 安装定时任务（root 用系统级 systemd；普通用户用 --user；没有 systemd 则写 cron）
 ./deploy/install_server.sh
 
-# 4. 立即跑一次验证
-systemctl --user start reading-rag.service
-journalctl --user -u reading-rag.service -n 50 --no-pager
+# 4. 立即跑一次验证（root → systemctl；普通用户 → systemctl --user）
+systemctl start reading-rag.service
+journalctl -u reading-rag.service -n 50 --no-pager
 ```
 
 - 频率：改 `deploy/reading-rag.timer` 的 `OnCalendar=*-*-01/3 09:00:00`（每 3 天）；每天用 `*-*-* 09:00:00`，每周用 `Mon *-*-* 09:00:00`，改完 `systemctl --user daemon-reload && systemctl --user restart reading-rag.timer`
