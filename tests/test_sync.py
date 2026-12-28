@@ -1,0 +1,254 @@
+"""weread_official_sync 的单元测试（不联网）。"""
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import weread_official_sync as sync
+from tests.factories import make_asset, make_notebook_item
+
+FIXED_NOW = 1_766_937_600
+
+
+def _write_asset(path: Path, asset: dict[str, Any]) -> None:
+    """把 asset 写到指定路径（测试辅助）。
+
+    Args:
+        path: 目标路径。
+        asset: 原始 book asset。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asset, ensure_ascii=False), encoding="utf-8")
+
+
+def _prev_for(item: dict[str, Any], last_sync: int = FIXED_NOW) -> dict[str, Any]:
+    """构造 synckeys 里上次同步的记录（测试辅助）。
+
+    Args:
+        item: 笔记本概览条目。
+        last_sync: 上次同步时间戳。
+
+    Returns:
+        synckeys 的单本书记录。
+    """
+    return {"fingerprint": sync.book_fingerprint(item), "last_sync": last_sync}
+
+
+def _make_local_book(tmp_path: Path, item: dict[str, Any], **asset_kwargs: Any) -> Path:
+    """在临时目录写一份本地原始文件（测试辅助）。
+
+    Args:
+        tmp_path: 临时目录。
+        item: 笔记本概览条目。
+        **asset_kwargs: 传给 make_asset 的参数。
+
+    Returns:
+        写好的文件路径。
+    """
+    book_id = item["book"]["bookId"]
+    title = item["book"]["title"]
+    path = tmp_path / sync.raw_filename(title, book_id)
+    _write_asset(path, make_asset(item=item, **asset_kwargs))
+    return path
+
+
+def test_safe_filename_replaces_illegal_chars() -> None:
+    """非法字符会被替换成下划线。"""
+    assert sync.safe_filename("a/b: c?") == "a_b__c_"
+
+
+def test_raw_filename_appends_book_id() -> None:
+    """原始文件名统一为 {书名}_{bookId}.json。"""
+    assert sync.raw_filename("百年孤独", "935536") == "百年孤独_935536.json"
+
+
+def test_book_fingerprint_changes_when_note_count_changes() -> None:
+    """划线数变化会体现在指纹里。"""
+    before = sync.book_fingerprint(make_notebook_item(note_count=3))
+    after = sync.book_fingerprint(make_notebook_item(note_count=4))
+    assert before != after
+    assert after["noteCount"] == 4
+
+
+def test_needs_sync_when_force() -> None:
+    """--force 时无条件返回强制刷新。"""
+    item = make_notebook_item()
+    assert sync.needs_sync(item, Path("/nonexistent.json"), {}, force=True) == "强制刷新"
+
+
+def test_needs_sync_when_file_missing(tmp_path: Path) -> None:
+    """本地文件不存在时返回本地无文件。"""
+    item = make_notebook_item()
+    assert sync.needs_sync(item, tmp_path / "missing.json", {}) == "本地无文件"
+
+
+def test_needs_sync_when_no_fingerprint(tmp_path: Path) -> None:
+    """没有指纹记录（旧版本写的数据）时返回无指纹记录。"""
+    item = make_notebook_item()
+    file_path = _make_local_book(tmp_path, item)
+    assert sync.needs_sync(item, file_path, {}) == "无指纹记录"
+
+
+def test_needs_sync_reports_changed_field(tmp_path: Path) -> None:
+    """指纹变化时返回具体变化的字段名。"""
+    item = make_notebook_item()
+    file_path = _make_local_book(tmp_path, item)
+    old_item = make_notebook_item(note_count=99)
+    prev = {"fingerprint": sync.book_fingerprint(old_item), "last_sync": FIXED_NOW}
+    assert sync.needs_sync(item, file_path, prev) == "有变化: noteCount"
+
+
+def test_needs_sync_returns_none_when_unchanged(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """指纹一致、文件完整、未超期时返回 None（跳过）。"""
+    monkeypatch.setattr(sync.time, "time", lambda: FIXED_NOW)
+    item = make_notebook_item()
+    file_path = _make_local_book(tmp_path, item)
+    assert sync.needs_sync(item, file_path, _prev_for(item)) is None
+
+
+def test_needs_sync_when_local_file_incomplete(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """文件里的划线条数和概览对不上时判定不完整。"""
+    monkeypatch.setattr(sync.time, "time", lambda: FIXED_NOW)
+    item = make_notebook_item(note_count=2)
+    file_path = _make_local_book(tmp_path, item)
+    assert sync.needs_sync(item, file_path, _prev_for(item)) == "本地文件不完整"
+
+
+def test_needs_sync_when_chapters_missing(tmp_path: Path, monkeypatch: Any) -> None:
+    """旧文件缺少 book_chapters 时要求重拉。"""
+    monkeypatch.setattr(sync.time, "time", lambda: FIXED_NOW)
+    item = make_notebook_item()
+    file_path = _make_local_book(tmp_path, item, with_chapters=False)
+    assert sync.needs_sync(item, file_path, _prev_for(item)) == "缺少章节信息"
+
+
+def test_needs_sync_when_stale(tmp_path: Path, monkeypatch: Any) -> None:
+    """超过 stale_days 天未同步时兜底刷新。"""
+    monkeypatch.setattr(sync.time, "time", lambda: FIXED_NOW)
+    item = make_notebook_item()
+    file_path = _make_local_book(tmp_path, item)
+    prev = _prev_for(item, last_sync=FIXED_NOW - 8 * 86400)
+    assert sync.needs_sync(item, file_path, prev) == "距上次同步超过 7 天"
+
+
+def test_cleanup_duplicate_files_keeps_canonical_even_if_legacy_newer(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """同一本书的两个文件里，规范命名优先于修改时间。"""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    dup_dir = raw_dir / "_duplicates"
+    monkeypatch.setattr(sync, "SAVE_DIR", raw_dir)
+    monkeypatch.setattr(sync, "DUPLICATE_DIR", dup_dir)
+
+    legacy = raw_dir / "测试书.json"
+    canonical = raw_dir / "测试书_1001.json"
+    _write_asset(legacy, make_asset())
+    _write_asset(canonical, make_asset())
+    os.utime(legacy, (FIXED_NOW + 100, FIXED_NOW + 100))
+    os.utime(canonical, (FIXED_NOW, FIXED_NOW))
+
+    moved = sync.cleanup_duplicate_files()
+
+    assert moved == 1
+    assert canonical.exists()
+    assert not legacy.exists()
+    assert (dup_dir / "测试书.json").exists()
+
+
+def test_cleanup_duplicate_files_keeps_newest_canonical(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """书名改名后同一 bookId 的两个规范文件，保留最新的一个。"""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    dup_dir = raw_dir / "_duplicates"
+    monkeypatch.setattr(sync, "SAVE_DIR", raw_dir)
+    monkeypatch.setattr(sync, "DUPLICATE_DIR", dup_dir)
+
+    old_name = raw_dir / "旧书名_1001.json"
+    new_name = raw_dir / "新书名_1001.json"
+    _write_asset(old_name, make_asset())
+    _write_asset(new_name, make_asset())
+    os.utime(old_name, (FIXED_NOW, FIXED_NOW))
+    os.utime(new_name, (FIXED_NOW + 100, FIXED_NOW + 100))
+
+    moved = sync.cleanup_duplicate_files()
+
+    assert moved == 1
+    assert new_name.exists()
+    assert not old_name.exists()
+    assert (dup_dir / "旧书名_1001.json").exists()
+
+
+def test_fetch_notebooks_paginates_with_last_sort(monkeypatch: Any) -> None:
+    """笔记本列表会用 lastSort 翻页直到 hasMore 为 0。"""
+    calls: list[dict[str, Any]] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload = dict(params or {})
+        calls.append(payload)
+        if "lastSort" not in payload:
+            return {"books": [{"sort": 100, "book": {"bookId": "1"}}], "hasMore": 1}
+        return {"books": [{"sort": 50, "book": {"bookId": "2"}}], "hasMore": 0}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+
+    books = sync.fetch_notebooks()
+
+    assert [item["book"]["bookId"] for item in books] == ["1", "2"]
+    assert calls[1]["lastSort"] == 100
+
+
+def test_fetch_all_reviews_calls_api_once(monkeypatch: Any) -> None:
+    """长笔记接口只调用一次（防止重复拉取）。"""
+    called: list[str] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        called.append(api_name)
+        return {"reviews": [{"reviewId": "r1"}], "totalCount": 1, "synckey": 7}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    reviews, synckey = sync.fetch_all_reviews("1001")
+
+    assert len(reviews) == 1
+    assert synckey == 7
+    assert called == ["/review/list/mine"]
+
+
+def test_fetch_reading_stats_collects_overall_years_and_monthly(monkeypatch: Any) -> None:
+    """阅读统计按 overall → 各年 annually → monthly 顺序抓取并汇总。"""
+    modes: list[str] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert api_name == "/readdata/detail"
+        mode = (params or {}).get("mode", "")
+        modes.append(mode)
+        if mode == "overall":
+            return {"registTime": 1_704_067_200, "totalReadTime": 100}  # 2024 年注册
+        if mode == "annually":
+            return {"totalReadTime": 50}
+        return {"totalReadTime": 10}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+
+    stats = sync.fetch_reading_stats(current_year=2026, fetched_at=FIXED_NOW)
+
+    assert stats["fetched_at"] == FIXED_NOW
+    assert stats["overall"]["totalReadTime"] == 100
+    assert sorted(stats["by_year"]) == ["2024", "2025", "2026"]
+    assert modes == ["overall", "annually", "annually", "annually", "monthly"]
+
+
+def test_stats_years_limited_to_recent_years() -> None:
+    """注册很早时也只回溯最近 MAX_STATS_YEARS 年。"""
+    years = sync.stats_years({"registTime": 1_420_070_400}, current_year=2026)  # 2015 年注册
+    assert years == [2022, 2023, 2024, 2025, 2026]

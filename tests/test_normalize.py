@@ -1,0 +1,277 @@
+"""normalize 的单元测试（不联网）。"""
+
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import normalize as norm
+from data_models import SCHEMA_VERSION, Book, DataMeta, Highlight, ReadingStats, Thought
+from tests.factories import (
+    make_asset,
+    make_bookmark,
+    make_chapter,
+    make_notebook_item,
+    make_review,
+    make_stats_raw,
+)
+
+FIXED_NOW = 1_766_937_600
+
+
+def _write_json(path: Path, data: Any) -> None:
+    """把数据写成 json 文件（测试辅助）。
+
+    Args:
+        path: 目标路径。
+        data: 要写入的数据。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_load_raw_assets_prefers_canonical_file(tmp_path: Path) -> None:
+    """同一 bookId 的多个文件只取规范命名且最新的一个。"""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    legacy = raw_dir / "测试书.json"
+    canonical = raw_dir / "测试书_1001.json"
+    _write_json(legacy, make_asset(bookmarks=[make_bookmark(mark_text="旧内容")]))
+    _write_json(canonical, make_asset(bookmarks=[make_bookmark(mark_text="新内容")]))
+    os.utime(legacy, (FIXED_NOW + 100, FIXED_NOW + 100))
+
+    assets, duplicate_files = norm.load_raw_assets(raw_dir)
+
+    assert len(assets) == 1
+    assert duplicate_files == 1
+    assert assets[0]["book_bookmarks"][0]["markText"] == "新内容"
+
+
+def test_build_flat_notes_keeps_existing_format() -> None:
+    """notes.json 的字段和文本拼接格式保持旧版不变。"""
+    asset = make_asset(
+        bookmarks=[make_bookmark(mark_text="  原文\n内容 ")],
+        reviews=[make_review(content="想法", abstract="原文")],
+    )
+
+    notes, skipped, deduped = norm.build_flat_notes([asset])
+
+    assert skipped == 0
+    assert deduped == 0
+    assert notes[0] == {
+        "id": "b_1",
+        "text": "原文 内容",
+        "type": "划线",
+        "book": "测试书",
+        "author": "测试作者",
+        "chapter": "10",
+        "created_at": "2023-11-15 06:13",
+    }
+    assert notes[1] == {
+        "id": "r_1",
+        "text": "【我的想法】想法\n【原文】原文",
+        "type": "笔记",
+        "book": "测试书",
+        "author": "测试作者",
+        "chapter": "第1章",
+        "created_at": "2023-11-15 06:15",
+    }
+
+
+def test_build_flat_notes_skips_empty_text() -> None:
+    """空文本的划线和笔记会被跳过。"""
+    asset = make_asset(
+        bookmarks=[make_bookmark(mark_text="   ")],
+        reviews=[make_review(content="", abstract="")],
+    )
+
+    notes, skipped, _ = norm.build_flat_notes([asset])
+
+    assert notes == []
+    assert skipped == 2
+
+
+def test_build_flat_notes_dedupes_by_id() -> None:
+    """同一 id 出现两次时只保留第一条。"""
+    asset = make_asset()
+    notes, _, deduped = norm.build_flat_notes([asset, asset])
+
+    assert len(notes) == 2
+    assert deduped == 2
+
+
+def test_build_highlights_maps_chapter_title() -> None:
+    """划线的章节标题从 book_chapters 映射。"""
+    asset = make_asset(chapters=[make_chapter(chapter_uid=10, chapter_idx=1, title="第一章 开始")])
+
+    highlights = norm.build_highlights([asset])
+
+    assert len(highlights) == 1
+    highlight = highlights[0]
+    assert highlight.chapterTitle == "第一章 开始"
+    assert highlight.chapterIdx == 1
+    assert highlight.createdAt == "2023-11-15 06:13"
+
+
+def test_build_highlights_without_chapters_has_no_title() -> None:
+    """没有 book_chapters 时章节标题为 None，而不是报错。"""
+    asset = make_asset(with_chapters=False)
+
+    highlights = norm.build_highlights([asset])
+
+    assert highlights[0].chapterTitle is None
+
+
+def test_build_highlights_fills_chapter_idx_from_chapters() -> None:
+    """划线自身没有 chapterIdx 时，用 book_chapters 的 chapterUid → chapterIdx 补齐。"""
+    bookmark = make_bookmark()
+    bookmark.pop("chapterIdx")
+    asset = make_asset(
+        bookmarks=[bookmark],
+        chapters=[make_chapter(chapter_uid=10, chapter_idx=7, title="第一章")],
+    )
+
+    highlights = norm.build_highlights([asset])
+
+    assert highlights[0].chapterIdx == 7
+
+
+def test_build_thoughts_falls_back_to_review_chapter_title() -> None:
+    """章节映射里查不到时回退 review 自带的 chapterTitle。"""
+    asset = make_asset(chapters=[make_chapter(chapter_uid=999, title="其他章节")])
+
+    thoughts = norm.build_thoughts([asset])
+
+    assert thoughts[0].chapterTitle == "第1章"
+
+
+def test_build_book_maps_metadata_and_counts() -> None:
+    """Book 聚合了元信息、进度和本地条数。"""
+    item = make_notebook_item(
+        reading_progress=77, marked_status=1, note_count=1, review_count=1, sort=1700000000
+    )
+    asset = make_asset(item=item)
+
+    book = norm.build_book(asset)
+
+    assert book.bookId == "1001"
+    assert book.title == "测试书"
+    assert book.author == "测试作者"
+    assert book.categories == ["测试分类"]
+    assert book.readingProgress == 77
+    assert book.markedStatus == 1
+    assert book.highlightCount == 1
+    assert book.thoughtCount == 1
+    assert book.chapterCount == 1
+    assert book.hasChapters is True
+    assert book.lastNoteTime == "2023-11-15 06:13"
+
+
+def test_build_stats_normalizes_daily_seconds() -> None:
+    """每日秒数从各年 dailyReadTimes 与当月 readTimes 汇总（北京日期）。"""
+    stats = norm.build_stats(
+        make_stats_raw(), generated_at=datetime(2026, 1, 1, tzinfo=norm.CST)
+    )
+
+    assert stats is not None
+    assert stats.generatedAt == "2026-01-01 00:00:00"
+    assert stats.fetchedAt == 1766937600
+    assert stats.dailyReadSeconds == {
+        "2025-01-01": 1800,
+        "2025-01-02": 600,
+        "2026-01-01": 300,
+    }
+    assert set(stats.byYear) == {"2025"}
+
+
+def test_build_stats_returns_none_without_raw() -> None:
+    """没有原始统计时返回 None。"""
+    assert norm.build_stats(None) is None
+
+
+def test_build_stats_skips_invalid_bucket_values() -> None:
+    """时间戳/秒数不合法的分桶条目会被跳过，0 秒不记录。"""
+    raw = {
+        "fetched_at": 0,
+        "overall": {},
+        "by_year": {
+            "2025": {
+                "dailyReadTimes": {
+                    "bad": 100,
+                    "1735689600": "oops",
+                    "1735776000": 0,
+                }
+            }
+        },
+    }
+
+    stats = norm.build_stats(raw)
+
+    assert stats is not None
+    assert stats.dailyReadSeconds == {}
+
+
+def test_normalize_writes_layered_files_and_notes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """normalize() 一次产出 notes.json + data/ 下 5 个文件且能通过模型校验。"""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    _write_json(raw_dir / "测试书_1001.json", make_asset())
+    _write_json(raw_dir / "测试书.json", make_asset())  # 历史重复文件
+    stats_file = tmp_path / "stats.json"
+    _write_json(stats_file, make_stats_raw())
+    data_dir = tmp_path / "data"
+    notes_file = tmp_path / "notes.json"
+
+    monkeypatch.setattr(norm, "RAW_DIR", raw_dir)
+    monkeypatch.setattr(norm, "STATS_FILE", stats_file)
+    monkeypatch.setattr(norm, "DATA_DIR", data_dir)
+    monkeypatch.setattr(norm, "OUTPUT_FILE", notes_file)
+
+    norm.normalize()
+
+    books = [Book(**item) for item in json.loads((data_dir / "books.json").read_text("utf-8"))]
+    highlights = [
+        Highlight(**item) for item in json.loads((data_dir / "highlights.json").read_text("utf-8"))
+    ]
+    thoughts = [
+        Thought(**item) for item in json.loads((data_dir / "thoughts.json").read_text("utf-8"))
+    ]
+    stats = ReadingStats(**json.loads((data_dir / "stats.json").read_text("utf-8")))
+    meta = DataMeta(**json.loads((data_dir / "_meta.json").read_text("utf-8")))
+    notes = json.loads(notes_file.read_text("utf-8"))
+
+    assert len(books) == 1
+    assert len(highlights) == 1
+    assert highlights[0].chapterTitle == "第一章 开始"
+    assert len(thoughts) == 1
+    assert stats.dailyReadSeconds["2025-01-01"] == 1800
+    assert meta.schemaVersion == SCHEMA_VERSION
+    assert meta.counts == {"books": 1, "highlights": 1, "thoughts": 1, "statsYears": 1}
+    assert len(notes) == 2
+    assert notes[0]["type"] == "划线"
+    assert not list(data_dir.glob("*.tmp"))
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_normalize_skips_stats_when_raw_stats_missing(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """没有 weread_stats.json 时不写 stats.json，_meta 里 statsYears 为 0。"""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    _write_json(raw_dir / "测试书_1001.json", make_asset())
+    data_dir = tmp_path / "data"
+
+    monkeypatch.setattr(norm, "RAW_DIR", raw_dir)
+    monkeypatch.setattr(norm, "STATS_FILE", tmp_path / "missing_stats.json")
+    monkeypatch.setattr(norm, "DATA_DIR", data_dir)
+    monkeypatch.setattr(norm, "OUTPUT_FILE", tmp_path / "notes.json")
+
+    norm.normalize()
+
+    meta = DataMeta(**json.loads((data_dir / "_meta.json").read_text("utf-8")))
+    assert not (data_dir / "stats.json").exists()
+    assert meta.counts["statsYears"] == 0

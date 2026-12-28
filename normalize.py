@@ -1,118 +1,148 @@
-# import json, glob, os
+"""把 weread_raw_json 规整成两层数据。
 
-# # 找到《夜航西飞》的文件(文件名带 bookId,用通配)
-# files = glob.glob("./weread_raw_json/夜航西飞*.json")
-# if not files:
-#     print("没找到,列出所有文件名看看:")
-#     for f in glob.glob("./weread_raw_json/*.json")[:5]:
-#         print(" ", os.path.basename(f))
-# else:
-#     with open(files[0], encoding="utf-8") as f:
-#         data = json.load(f)
+- 根目录 notes.json：给 RAG 用的扁平笔记列表（格式保持不变）
+- data/ 目录：给 Notion/前端用的分层数据（books/highlights/thoughts/stats/_meta）
 
-#     print("顶层字段:", list(data.keys()))
+用法:
+    uv run python normalize.py
+"""
 
-#     # 看一条划线长什么样
-#     bookmarks = data.get("book_bookmarks", [])
-#     print(f"\n划线共 {len(bookmarks)} 条。第一条的结构:")
-#     if bookmarks:
-#         print(json.dumps(bookmarks[0], ensure_ascii=False, indent=2))
-
-#     # 看一条长笔记长什么样
-#     notes = data.get("my_independent_notes", [])
-#     print(f"\n长笔记共 {len(notes)} 条。第一条的结构:")
-#     if notes:
-#         print(json.dumps(notes[0], ensure_ascii=False, indent=2))
-
+import json
 import os
 import re
-import json
-import glob
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
 
-RAW_DIR = "./weread_raw_json"
-OUTPUT_FILE = "./notes.json"
+from data_models import SCHEMA_VERSION, Book, DataMeta, Highlight, ReadingStats, Thought
+from jsonio import read_json, write_json_atomic
+
+RAW_DIR = Path(os.getenv("WEREAD_RAW_DIR", "./weread_raw_json"))
+STATS_FILE = Path(os.getenv("WEREAD_STATS_FILE", "./weread_stats.json"))
+DATA_DIR = Path(os.getenv("WEREAD_DATA_DIR", "./data"))
+OUTPUT_FILE = Path(os.getenv("WEREAD_NOTES_FILE", "./notes.json"))
 
 # 北京时间
 CST = timezone(timedelta(hours=8))
 
 
-def ts_to_str(ts):
-    """时间戳 → 可读字符串"""
+def ts_to_str(ts: int | None) -> str | None:
+    """把 Unix 时间戳转成北京时间字符串。
+
+    Args:
+        ts: Unix 时间戳（秒），0 或 None 视为无时间。
+
+    Returns:
+        ``YYYY-MM-DD HH:MM`` 字符串；无法转换时返回 None。
+    """
     if not ts:
         return None
     try:
-        return datetime.fromtimestamp(ts, CST).strftime("%Y-%m-%d %H:%M")
-    except Exception:
+        return datetime.fromtimestamp(int(ts), CST).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError, OSError):
         return None
 
 
-def clean_text(s):
-    """清理文本:去多余空白"""
-    if not s:
+def clean_text(text: str | None) -> str:
+    """清理文本：把连续空白合并成一个空格并去掉首尾空白。
+
+    Args:
+        text: 原始文本。
+
+    Returns:
+        清理后的文本；输入为空时返回空字符串。
+    """
+    if not text:
         return ""
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
+    return re.sub(r"\s+", " ", text).strip()
 
 
-def normalize():
-    all_notes = []
-    files = glob.glob(os.path.join(RAW_DIR, "*.json"))
-    print(f"📂 找到 {len(files)} 个原始文件,开始规整...\n")
+def _asset_book_id(data: dict[str, Any]) -> str:
+    """从原始 asset 里取 bookId。
 
-    # 按 bookId 去重:同一本书可能因历史命名规则残留多个文件,
-    # 只保留规范命名(带 _bookId 后缀)且最新的一个,避免重复入库
-    by_book = {}
-    for fp in files:
-        with open(fp, encoding="utf-8") as f:
+    Args:
+        data: 原始 asset dict。
+
+    Returns:
+        bookId 字符串；取不到返回空字符串。
+    """
+    return str((data.get("book_meta") or {}).get("book", {}).get("bookId") or "")
+
+
+def load_raw_assets(raw_dir: Path) -> tuple[list[dict[str, Any]], int]:
+    """读取原始 json，并按 bookId 去重。
+
+    同一本书可能因历史命名规则残留多个文件，只保留规范命名（带 _bookId 后缀）
+    且最新的一个，避免重复入库。
+
+    Args:
+        raw_dir: 存放原始 book json 的目录。
+
+    Returns:
+        (asset 列表, 被忽略的重复文件数)
+    """
+    by_book: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
+    for path in sorted(raw_dir.glob("*.json")):
+        with path.open(encoding="utf-8") as f:
             data = json.load(f)
-        bid = str((data.get("book_meta") or {}).get("book", {}).get("bookId") or "")
-        by_book.setdefault(bid or fp, []).append((fp, data))
+        book_id = _asset_book_id(data)
+        by_book.setdefault(book_id or str(path), []).append((path, data))
 
-    stat_bookmarks = 0
-    stat_reviews = 0
-    skipped = 0
-    dup_files = 0
-
+    assets: list[dict[str, Any]] = []
+    duplicate_files = 0
     for key, items in by_book.items():
         if len(items) > 1:
             items.sort(
-                key=lambda x: (
-                    os.path.splitext(os.path.basename(x[0]))[0].endswith(f"_{key}"),
-                    os.path.getmtime(x[0]),
+                key=lambda item: (
+                    item[0].stem.endswith(f"_{key}"),
+                    item[0].stat().st_mtime,
                 ),
                 reverse=True,
             )
-            dup_files += len(items) - 1
-        fp, data = items[0]
+            duplicate_files += len(items) - 1
+        assets.append(items[0][1])
+    return assets, duplicate_files
 
-        # 从 book_meta 取书名作者(更可靠)
-        meta = data.get("book_meta", {}).get("book", {})
+
+def build_flat_notes(assets: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int, int]:
+    """生成给 RAG 用的扁平笔记（保持 notes.json 原格式不变）。
+
+    Args:
+        assets: 原始 book json 内容列表。
+
+    Returns:
+        (去重后的笔记列表, 跳过的空文本条数, 去重掉的条数)
+    """
+    all_notes: list[dict[str, Any]] = []
+    skipped = 0
+    for data in assets:
+        meta = (data.get("book_meta") or {}).get("book") or {}
         book_title = meta.get("title", "未知书名")
         book_author = meta.get("author", "")
 
         # ---- 1. 划线 ----
-        for bm in data.get("book_bookmarks", []):
-            text = clean_text(bm.get("markText", ""))
+        for bookmark in data.get("book_bookmarks") or []:
+            text = clean_text(bookmark.get("markText", ""))
             if not text:
                 skipped += 1
                 continue
-            all_notes.append({
-                "id": bm.get("bookmarkId", ""),
-                "text": text,                       # ← 只有这个字段会被向量化
-                "type": "划线",
-                "book": book_title,
-                "author": book_author,
-                "chapter": str(bm.get("chapterUid", "")),  # 划线只有章节号
-                "created_at": ts_to_str(bm.get("createTime"))
-            })
-            stat_bookmarks += 1
+            all_notes.append(
+                {
+                    "id": bookmark.get("bookmarkId", ""),
+                    "text": text,  # 只有这个字段会被向量化
+                    "type": "划线",
+                    "book": book_title,
+                    "author": book_author,
+                    "chapter": str(bookmark.get("chapterUid", "")),  # 划线只有章节号
+                    "created_at": ts_to_str(bookmark.get("createTime")),
+                }
+            )
 
-        # ---- 2. 长笔记(想法)----
-        for item in data.get("my_independent_notes", []):
-            review = item.get("review", {})
-            my_thought = clean_text(review.get("content", ""))   # 我写的
-            original = clean_text(review.get("abstract", ""))    # 被划的原文
+        # ---- 2. 长笔记(想法) ----
+        for item in data.get("my_independent_notes") or []:
+            review = item.get("review") or {}
+            my_thought = clean_text(review.get("content", ""))  # 我写的
+            original = clean_text(review.get("abstract", ""))  # 被划的原文
 
             # 拼接策略:有原文就 "想法 + 原文",让短想法也有上下文
             if my_thought and original:
@@ -125,39 +155,344 @@ def normalize():
                 skipped += 1
                 continue
 
-            all_notes.append({
-                "id": review.get("reviewId", ""),
-                "text": text,
-                "type": "笔记",
-                "book": book_title,
-                "author": book_author,
-                "chapter": review.get("chapterName", ""),   # 长笔记有章节名!
-                "created_at": ts_to_str(review.get("createTime"))
-            })
-            stat_reviews += 1
+            all_notes.append(
+                {
+                    "id": review.get("reviewId", ""),
+                    "text": text,
+                    "type": "笔记",
+                    "book": book_title,
+                    "author": book_author,
+                    "chapter": review.get("chapterName", ""),  # 长笔记有章节名
+                    "created_at": ts_to_str(review.get("createTime")),
+                }
+            )
 
-    # ---- 去重(同一条可能因重复书出现两次)----
-    seen = set()
-    unique_notes = []
+    # 去重(同一条可能因重复书出现两次)
+    seen: set[str] = set()
+    unique_notes: list[dict[str, Any]] = []
     for note in all_notes:
-        key = note["id"]
-        if key and key in seen:
+        note_id = note["id"]
+        if note_id and note_id in seen:
             continue
-        seen.add(key)
+        seen.add(note_id)
         unique_notes.append(note)
     deduped = len(all_notes) - len(unique_notes)
+    return unique_notes, skipped, deduped
 
-    # ---- 保存 ----
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(unique_notes, f, ensure_ascii=False, indent=2)
 
-    print(f"✅ 规整完成!")
-    print(f"   划线: {stat_bookmarks} 条")
-    print(f"   笔记: {stat_reviews} 条")
+def chapter_maps(data: dict[str, Any]) -> tuple[dict[int, str], dict[int, int]]:
+    """把 book_chapters 转成 chapterUid 相关映射。
+
+    Args:
+        data: 原始 asset dict。
+
+    Returns:
+        (chapterUid → 标题, chapterUid → chapterIdx)；没有章节信息时为空 dict。
+    """
+    titles: dict[int, str] = {}
+    indices: dict[int, int] = {}
+    for chapter in data.get("book_chapters") or []:
+        uid = _uid_key(chapter.get("chapterUid"))
+        if uid is None:
+            continue
+        title = chapter.get("title")
+        if title:
+            titles[uid] = str(title)
+        idx = _uid_key(chapter.get("chapterIdx"))
+        if idx is not None:
+            indices[uid] = idx
+    return titles, indices
+
+
+def _uid_key(chapter_uid: Any) -> int | None:
+    """把原始 chapterUid/chapterIdx 转成 int。
+
+    Args:
+        chapter_uid: 原始数据里的值（可能是 int、数字字符串或 None）。
+
+    Returns:
+        int；无法转换时返回 None。
+    """
+    try:
+        return int(chapter_uid)
+    except (TypeError, ValueError):
+        return None
+
+
+def _chapter_title(titles: dict[int, str], chapter_uid: Any, fallback: str | None) -> str | None:
+    """按 chapterUid 查章节标题，查不到时用回退值。
+
+    Args:
+        titles: chapterUid → 标题 映射。
+        chapter_uid: 原始数据里的章节 UID。
+        fallback: 查不到时的回退标题。
+
+    Returns:
+        章节标题；都没有时返回 None。
+    """
+    key = _uid_key(chapter_uid)
+    found = titles.get(key) if key is not None else None
+    return found or fallback or None
+
+
+def _chapter_idx(indices: dict[int, int], chapter_uid: Any, fallback: Any) -> int | None:
+    """按 chapterUid 查章节序号，原始值优先，缺失时用章节映射补齐。
+
+    Args:
+        indices: chapterUid → chapterIdx 映射。
+        chapter_uid: 原始数据里的章节 UID。
+        fallback: 原始数据里自带的 chapterIdx。
+
+    Returns:
+        章节序号；都取不到时返回 None。
+    """
+    if fallback is not None:
+        return _uid_key(fallback)
+    key = _uid_key(chapter_uid)
+    return indices.get(key) if key is not None else None
+
+
+def build_book(data: dict[str, Any]) -> Book:
+    """把单本书的原始 asset 转成规范化 Book。
+
+    Args:
+        data: 原始 asset dict。
+
+    Returns:
+        校验过的 Book 模型。
+    """
+    item = data.get("book_meta") or {}
+    book = item.get("book") or {}
+    categories = [
+        str(category.get("title"))
+        for category in book.get("categories") or []
+        if category.get("title")
+    ]
+    bookmarks = data.get("book_bookmarks") or []
+    reviews = data.get("my_independent_notes") or []
+    chapters = data.get("book_chapters") or []
+    sort_ts = item.get("sort")
+    return Book(
+        bookId=str(book.get("bookId") or item.get("bookId") or ""),
+        title=book.get("title", "未知书名"),
+        author=book.get("author", ""),
+        translator=book.get("translator", ""),
+        cover=book.get("cover", ""),
+        categories=categories,
+        publishTime=book.get("publishTime"),
+        readingProgress=int(item.get("readingProgress") or 0),
+        markedStatus=int(item.get("markedStatus") or 0),
+        noteCount=int(item.get("noteCount") or 0),
+        reviewCount=int(item.get("reviewCount") or 0),
+        bookmarkCount=int(item.get("bookmarkCount") or 0),
+        sort=int(sort_ts or 0),
+        lastNoteTime=ts_to_str(sort_ts),
+        highlightCount=len(bookmarks),
+        thoughtCount=len(reviews),
+        chapterCount=len(chapters),
+        hasChapters="book_chapters" in data,
+    )
+
+
+def build_highlights(assets: list[dict[str, Any]]) -> list[Highlight]:
+    """生成规范化的划线列表（章节标题来自 book_chapters）。
+
+    Args:
+        assets: 原始 book json 内容列表。
+
+    Returns:
+        校验过的 Highlight 列表。
+    """
+    highlights: list[Highlight] = []
+    for data in assets:
+        book = (data.get("book_meta") or {}).get("book") or {}
+        book_id = str(book.get("bookId") or "")
+        book_title = book.get("title", "未知书名")
+        titles, indices = chapter_maps(data)
+        for bookmark in data.get("book_bookmarks") or []:
+            chapter_uid = bookmark.get("chapterUid")
+            highlights.append(
+                Highlight(
+                    bookmarkId=str(bookmark.get("bookmarkId") or ""),
+                    bookId=book_id,
+                    book=book_title,
+                    chapterUid=chapter_uid,
+                    chapterIdx=_chapter_idx(indices, chapter_uid, bookmark.get("chapterIdx")),
+                    chapterTitle=_chapter_title(titles, chapter_uid, None),
+                    markText=bookmark.get("markText", ""),
+                    range=bookmark.get("range", ""),
+                    colorStyle=bookmark.get("colorStyle"),
+                    createTime=bookmark.get("createTime"),
+                    createdAt=ts_to_str(bookmark.get("createTime")),
+                )
+            )
+    return highlights
+
+
+def build_thoughts(assets: list[dict[str, Any]]) -> list[Thought]:
+    """生成规范化的想法列表（章节标题优先查 book_chapters，回退 review 自带的章节名）。
+
+    Args:
+        assets: 原始 book json 内容列表。
+
+    Returns:
+        校验过的 Thought 列表。
+    """
+    thoughts: list[Thought] = []
+    for data in assets:
+        book = (data.get("book_meta") or {}).get("book") or {}
+        book_id = str(book.get("bookId") or "")
+        book_title = book.get("title", "未知书名")
+        titles, indices = chapter_maps(data)
+        for item in data.get("my_independent_notes") or []:
+            review = item.get("review") or {}
+            chapter_uid = review.get("chapterUid")
+            fallback = review.get("chapterTitle") or review.get("chapterName") or None
+            thoughts.append(
+                Thought(
+                    reviewId=str(review.get("reviewId") or item.get("reviewId") or ""),
+                    bookId=book_id,
+                    book=book_title,
+                    chapterUid=chapter_uid,
+                    chapterIdx=_chapter_idx(indices, chapter_uid, review.get("chapterIdx")),
+                    chapterTitle=_chapter_title(titles, chapter_uid, fallback),
+                    content=review.get("content") or "",
+                    abstract=review.get("abstract") or "",
+                    range=review.get("range") or "",
+                    type=review.get("type"),
+                    star=review.get("star"),
+                    isFinish=review.get("isFinish"),
+                    createTime=review.get("createTime"),
+                    createdAt=ts_to_str(review.get("createTime")),
+                )
+            )
+    return thoughts
+
+
+def _daily_seconds(times: Any) -> dict[str, int]:
+    """把 {时间戳: 秒} 的分桶数据转成 {'YYYY-MM-DD': 秒}（北京时间）。
+
+    Args:
+        times: 接口返回的分桶 dict，key 为分桶起始时间戳，value 为秒数。
+
+    Returns:
+        日期 → 秒数；非法条目会被跳过。
+    """
+    daily: dict[str, int] = {}
+    if not isinstance(times, dict):
+        return daily
+    for raw_ts, raw_seconds in times.items():
+        try:
+            day = datetime.fromtimestamp(int(raw_ts), CST).strftime("%Y-%m-%d")
+            seconds = int(raw_seconds)
+        except (TypeError, ValueError, OSError):
+            continue
+        if seconds > 0:
+            daily[day] = daily.get(day, 0) + seconds
+    return daily
+
+
+def build_stats(
+    stats_raw: dict[str, Any] | None, generated_at: datetime | None = None
+) -> ReadingStats | None:
+    """把原始阅读统计（weread_stats.json）归一化。
+
+    每日时长优先取 annually 回包的 dailyReadTimes（日级），
+    再用 monthly 回包的 readTimes（monthly 按天分桶）补齐当月。
+
+    Args:
+        stats_raw: weread_stats.json 的内容。
+        generated_at: 生成时间，默认取当前北京时间。
+
+    Returns:
+        归一化后的 ReadingStats；没有原始统计时返回 None。
+    """
+    if not stats_raw:
+        return None
+    by_year_raw = stats_raw.get("by_year") or {}
+    by_year = {
+        str(year): data
+        for year, data in by_year_raw.items()
+        if isinstance(data, dict)
+    }
+
+    daily: dict[str, int] = {}
+    for year_data in by_year.values():
+        daily.update(_daily_seconds(year_data.get("dailyReadTimes")))
+    monthly = stats_raw.get("monthly")
+    if isinstance(monthly, dict):
+        daily.update(_daily_seconds(monthly.get("readTimes")))
+
+    overall = stats_raw.get("overall")
+    generated = (generated_at or datetime.now(CST)).strftime("%Y-%m-%d %H:%M:%S")
+    return ReadingStats(
+        generatedAt=generated,
+        fetchedAt=int(stats_raw.get("fetched_at") or 0),
+        overall=overall if isinstance(overall, dict) else {},
+        monthly=monthly if isinstance(monthly, dict) else None,
+        byYear=by_year,
+        dailyReadSeconds=dict(sorted(daily.items())),
+    )
+
+
+def normalize() -> None:
+    """读取原始 json，生成 notes.json 和 data/ 下的分层数据。"""
+    print("📂 开始规整原始数据...\n")
+    assets, duplicate_files = load_raw_assets(RAW_DIR)
+    flat_notes, skipped, deduped = build_flat_notes(assets)
+    write_json_atomic(OUTPUT_FILE, flat_notes, indent=2)
+
+    books = [build_book(asset) for asset in assets]
+    highlights = build_highlights(assets)
+    thoughts = build_thoughts(assets)
+    stats_raw = read_json(STATS_FILE)
+    stats = build_stats(stats_raw if isinstance(stats_raw, dict) else None)
+
+    generated_at = datetime.now(CST)
+    meta = DataMeta(
+        schemaVersion=SCHEMA_VERSION,
+        generatedAt=generated_at.strftime("%Y-%m-%d %H:%M:%S"),
+        counts={
+            "books": len(books),
+            "highlights": len(highlights),
+            "thoughts": len(thoughts),
+            "statsYears": len(stats.byYear) if stats else 0,
+        },
+        sources={"rawDir": str(RAW_DIR), "statsFile": str(STATS_FILE)},
+    )
+
+    write_json_atomic(
+        DATA_DIR / "books.json", [book.model_dump() for book in books], indent=2
+    )
+    write_json_atomic(
+        DATA_DIR / "highlights.json",
+        [highlight.model_dump() for highlight in highlights],
+        indent=2,
+    )
+    write_json_atomic(
+        DATA_DIR / "thoughts.json",
+        [thought.model_dump() for thought in thoughts],
+        indent=2,
+    )
+    if stats:
+        write_json_atomic(DATA_DIR / "stats.json", stats.model_dump(), indent=2)
+    else:
+        print(f"⚠️ 未找到阅读统计 {STATS_FILE}，跳过 data/stats.json（先运行一次同步）")
+    write_json_atomic(DATA_DIR / "_meta.json", meta.model_dump(), indent=2)
+
+    bookmark_total = sum(1 for note in flat_notes if note["type"] == "划线")
+    review_total = sum(1 for note in flat_notes if note["type"] == "笔记")
+    print("✅ 规整完成!")
+    print(f"   划线: {bookmark_total} 条")
+    print(f"   笔记: {review_total} 条")
     print(f"   跳过(空文本): {skipped} 条")
-    print(f"   重复文件(已忽略): {dup_files} 个")
+    print(f"   重复文件(已忽略): {duplicate_files} 个")
     print(f"   去重: {deduped} 条")
-    print(f"   最终: {len(unique_notes)} 条 → {OUTPUT_FILE}")
+    print(f"   扁平笔记: {OUTPUT_FILE}")
+    print(
+        f"   分层数据: {DATA_DIR}/ (books {len(books)} 本, "
+        f"highlights {len(highlights)} 条, thoughts {len(thoughts)} 条)"
+    )
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ wheels/
 weread_raw_json/
 notes.json
 weread_synckeys.json
+weread_stats.json
+data/
 chroma_db/
 __pycache__/
 *.pyc
