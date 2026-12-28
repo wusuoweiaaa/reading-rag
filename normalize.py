@@ -60,13 +60,31 @@ def normalize():
     files = glob.glob(os.path.join(RAW_DIR, "*.json"))
     print(f"📂 找到 {len(files)} 个原始文件,开始规整...\n")
 
-    stat_bookmarks = 0
-    stat_reviews = 0
-    skipped = 0
-
+    # 按 bookId 去重:同一本书可能因历史命名规则残留多个文件,
+    # 只保留规范命名(带 _bookId 后缀)且最新的一个,避免重复入库
+    by_book = {}
     for fp in files:
         with open(fp, encoding="utf-8") as f:
             data = json.load(f)
+        bid = str((data.get("book_meta") or {}).get("book", {}).get("bookId") or "")
+        by_book.setdefault(bid or fp, []).append((fp, data))
+
+    stat_bookmarks = 0
+    stat_reviews = 0
+    skipped = 0
+    dup_files = 0
+
+    for key, items in by_book.items():
+        if len(items) > 1:
+            items.sort(
+                key=lambda x: (
+                    os.path.splitext(os.path.basename(x[0]))[0].endswith(f"_{key}"),
+                    os.path.getmtime(x[0]),
+                ),
+                reverse=True,
+            )
+            dup_files += len(items) - 1
+        fp, data = items[0]
 
         # 从 book_meta 取书名作者(更可靠)
         meta = data.get("book_meta", {}).get("book", {})
@@ -137,6 +155,7 @@ def normalize():
     print(f"   划线: {stat_bookmarks} 条")
     print(f"   笔记: {stat_reviews} 条")
     print(f"   跳过(空文本): {skipped} 条")
+    print(f"   重复文件(已忽略): {dup_files} 个")
     print(f"   去重: {deduped} 条")
     print(f"   最终: {len(unique_notes)} 条 → {OUTPUT_FILE}")
 
