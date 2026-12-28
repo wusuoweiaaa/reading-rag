@@ -14,7 +14,8 @@ cd "$(dirname "$0")/.."
 export PATH="${HOME:-/root}/.local/bin:/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
 
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') 开始 ====="
-uv run python weread_official_sync.py
-uv run python normalize.py
-uv run python notion_publish.py
+# --no-sync：依赖由 deploy/install_server.sh 的 uv sync 装好，定时任务里不再同步/联网
+uv run --no-sync python weread_official_sync.py
+uv run --no-sync python normalize.py
+uv run --no-sync python notion_publish.py
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') 完成 ====="
