@@ -3,6 +3,8 @@ Description=reading-rag pipeline (WeRead -> local data -> Notion)
 
 [Service]
 Type=oneshot
+# 首次同步 + 发布几百个页面可能要几分钟，默认 90s 会被 systemd 杀掉
+TimeoutStartSec=3600
 WorkingDirectory=__REPO_DIR__
 Environment=PATH=__UV_DIR__:/usr/local/bin:/usr/bin:/bin
 ExecStart=__REPO_DIR__/scripts/run_pipeline.sh
