@@ -8,6 +8,7 @@ dependencies = [
     "chromadb>=1.5.9",
     "notion-client>=3.1.0",
     "openai>=2.41.0",
+    "pillow>=13.0.0",
     "python-dotenv>=1.2.2",
     "sentence-transformers>=5.5.1",
 ]

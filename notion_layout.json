@@ -14,6 +14,5 @@
   },
   "showCover": true,
   "showTimestamps": false,
-  "chapterChunkSize": 90,
-  "heatmapDays": 371
+  "chapterChunkSize": 90
 }

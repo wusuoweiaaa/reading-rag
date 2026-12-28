@@ -261,7 +261,7 @@ def publish_stats(
 
     today = options.today or datetime.now(CST).date()
     daily = (stats or {}).get("dailyReadSeconds") or {}
-    png = render_heatmap_png(daily, today, int(options.layout.get("heatmapDays", 371)))
+    png = render_heatmap_png(daily, today.year, today)
     heatmap_hash = bytes_hash(png)
     upload_id = (
         entry.get("heatmapUploadId") if entry.get("heatmapHash") == heatmap_hash else None

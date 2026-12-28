@@ -2,24 +2,25 @@
 
 - 书籍 Database 的属性 schema 与页面 properties
 - 书页面正文：按章 Toggle 的划线/想法
-- 阅读统计页：概览 + 年度时长 + 热力图 PNG（标准库手写 PNG，不引入图像库依赖）
+- 阅读统计页：概览 + 年度时长 + GitHub 风格日历热力图 PNG（Pillow 绘制）
 
 改页面结构只需改 notion_layout.json（或 DEFAULT_LAYOUT），不用动发布逻辑。
 """
 
 import hashlib
+import io
 import json
-import struct
-import zlib
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
 
 RICH_TEXT_LIMIT = 2000
 CST = timezone(timedelta(hours=8))
 NO_CHAPTER = "no-chapter"
 
-# 热力图配色：等级 0-4（无阅读 / <15 分钟 / <30 分钟 / <60 分钟 / >=60 分钟）
+# 热力图配色：GitHub 绿，等级 0-4（无阅读 / <15 分钟 / <30 分钟 / <60 分钟 / >=60 分钟）
 HEATMAP_COLORS: list[tuple[int, int, int]] = [
     (235, 237, 240),
     (155, 233, 168),
@@ -29,7 +30,12 @@ HEATMAP_COLORS: list[tuple[int, int, int]] = [
 ]
 HEATMAP_CELL = 12
 HEATMAP_GAP = 3
-HEATMAP_PADDING = 6
+HEATMAP_RADIUS = 2
+HEATMAP_PADDING = 16
+MONTH_LABELS = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
 
 DEFAULT_LAYOUT: dict[str, Any] = {
     "databaseTitle": "微信读书笔记",
@@ -48,7 +54,6 @@ DEFAULT_LAYOUT: dict[str, Any] = {
     "showCover": True,
     "showTimestamps": False,
     "chapterChunkSize": 90,
-    "heatmapDays": 371,
 }
 
 
@@ -604,91 +609,161 @@ def heatmap_level(seconds: int) -> int:
     return 4
 
 
-def heatmap_grid(daily: dict[str, int], today: date, days: int) -> list[list[int]]:
-    """生成 weeks × 7 的热力图等级矩阵（列=周，行=周一..周日）。
+def year_grid(
+    daily: dict[str, int], year: int, today: date | None = None
+) -> list[list[int | None]]:
+    """生成某年 GitHub 风格热力图矩阵（列=周，行=周一..周日）。
+
+    不属于该年的格子、以及 today 之后的未来格子返回 None（不绘制）。
 
     Args:
         daily: {"YYYY-MM-DD": 秒数}。
-        today: 结束日期（含当天）。
-        days: 总天数（会自动向上取整到整周）。
+        year: 自然年。
+        today: 当前日期，None 表示不限制未来。
 
     Returns:
-        二维等级矩阵，外层按周、内层按周一..周日。
+        weeks × 7 的等级矩阵，元素为 0-4 或 None。
     """
-    weeks = (days + 6) // 7
-    end_monday = today - timedelta(days=today.weekday())
-    start_monday = end_monday - timedelta(weeks=weeks - 1)
-    grid: list[list[int]] = []
+    first_day = date(year, 1, 1)
+    last_day = date(year, 12, 31)
+    start_monday = first_day - timedelta(days=first_day.weekday())
+    total_days = (last_day - start_monday).days + 1
+    weeks = (total_days + 6) // 7
+    grid: list[list[int | None]] = []
     for week in range(weeks):
-        column: list[int] = []
+        column: list[int | None] = []
         for weekday in range(7):
             day = start_monday + timedelta(weeks=week, days=weekday)
-            seconds = daily.get(day.isoformat(), 0) if day <= today else 0
-            column.append(heatmap_level(seconds))
+            if day < first_day or day > last_day or (today is not None and day > today):
+                column.append(None)
+            else:
+                column.append(heatmap_level(daily.get(day.isoformat(), 0)))
         grid.append(column)
     return grid
 
 
-def _png_chunk(tag: bytes, data: bytes) -> bytes:
-    """拼一个 PNG chunk（长度 + 类型 + 数据 + CRC）。
+def _hours_text(seconds: int) -> str:
+    """秒数 → GitHub 风格时长文案（如 1.5 hours / 42 hours / 2 min）。
 
     Args:
-        tag: 4 字节 chunk 类型。
-        data: chunk 数据。
+        seconds: 秒数。
 
     Returns:
-        完整 chunk 字节。
+        时长文案。
     """
-    crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+    hours = seconds / 3600
+    if hours >= 0.1:
+        text = f"{hours:.1f}".rstrip("0").rstrip(".")
+        return "1 hour" if text == "1" else f"{text} hours"
+    return f"{round(seconds / 60)} min"
 
 
-def encode_png(width: int, height: int, pixels: bytes) -> bytes:
-    """把 RGB 像素编码成 PNG（8 位真彩色，无压缩过滤）。
-
-    Args:
-        width: 宽（像素）。
-        height: 高（像素）。
-        pixels: 按行排列的 RGB 字节，长度应为 width*height*3。
-
-    Returns:
-        PNG 文件字节。
-    """
-    raw_rows = b"".join(
-        b"\x00" + pixels[y * width * 3 : (y + 1) * width * 3] for y in range(height)
-    )
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _png_chunk(b"IHDR", header)
-        + _png_chunk(b"IDAT", zlib.compress(raw_rows, 9))
-        + _png_chunk(b"IEND", b"")
-    )
-
-
-def render_heatmap_png(daily: dict[str, int], today: date, days: int) -> bytes:
-    """渲染最近 days 天的阅读热力图 PNG（列=周，行=周一..周日）。
+def heatmap_title(daily: dict[str, int], year: int) -> str:
+    """年度热力图标题，如 ``2025: 5 hours``。
 
     Args:
         daily: {"YYYY-MM-DD": 秒数}。
-        today: 结束日期（含当天）。
-        days: 总天数。
+        year: 自然年。
+
+    Returns:
+        标题字符串。
+    """
+    prefix = f"{year}-"
+    total = sum(seconds for day, seconds in daily.items() if day.startswith(prefix))
+    return f"{year}: {_hours_text(total)}"
+
+
+def _month_x_positions(year: int, start_monday: date) -> list[tuple[int, str]]:
+    """每个月份标签应画的列号。
+
+    Args:
+        year: 自然年。
+        start_monday: 第一列对应的周一。
+
+    Returns:
+        [(列号, 标签), ...]，按月份顺序。
+    """
+    positions: list[tuple[int, str]] = []
+    for month_index, label in enumerate(MONTH_LABELS, start=1):
+        first_of_month = date(year, month_index, 1)
+        column = (first_of_month - start_monday).days // 7
+        positions.append((column, label))
+    return positions
+
+
+def render_heatmap_png(
+    daily: dict[str, int], year: int, today: date | None = None
+) -> bytes:
+    """渲染某年的 GitHub 风格日历热力图 PNG。
+
+    包含标题（年份 + 总时长）、月份标签（Jan..Dec）、53×7 圆角方格和 Less/More 图例。
+
+    Args:
+        daily: {"YYYY-MM-DD": 秒数}。
+        year: 自然年。
+        today: 当前日期（未来日期不画），None 表示不限制。
 
     Returns:
         PNG 文件字节。
     """
-    grid = heatmap_grid(daily, today, days)
+    grid = year_grid(daily, year, today)
     weeks = len(grid)
-    width = HEATMAP_PADDING * 2 + weeks * HEATMAP_CELL + (weeks - 1) * HEATMAP_GAP
-    height = HEATMAP_PADDING * 2 + 7 * HEATMAP_CELL + 6 * HEATMAP_GAP
-    background = b"\xff\xff\xff" * (width * height)
-    canvas = bytearray(background)
-    for week_index, column in enumerate(grid):
-        for day_index, level in enumerate(column):
-            color = bytes(HEATMAP_COLORS[level])
-            x_start = HEATMAP_PADDING + week_index * (HEATMAP_CELL + HEATMAP_GAP)
-            y_start = HEATMAP_PADDING + day_index * (HEATMAP_CELL + HEATMAP_GAP)
-            for y in range(y_start, y_start + HEATMAP_CELL):
-                offset = (y * width + x_start) * 3
-                canvas[offset : offset + HEATMAP_CELL * 3] = color * HEATMAP_CELL
-    return encode_png(width, height, bytes(canvas))
+    first_day = date(year, 1, 1)
+    start_monday = first_day - timedelta(days=first_day.weekday())
+
+    title_font = ImageFont.load_default(size=14)
+    label_font = ImageFont.load_default(size=11)
+    text_color = (31, 35, 40)
+    muted_color = (87, 96, 106)
+
+    left = HEATMAP_PADDING
+    grid_top = HEATMAP_PADDING + 40
+    grid_width = weeks * HEATMAP_CELL + (weeks - 1) * HEATMAP_GAP
+    grid_height = 7 * HEATMAP_CELL + 6 * HEATMAP_GAP
+    width = left * 2 + grid_width
+    height = grid_top + grid_height + 14 + HEATMAP_PADDING + HEATMAP_CELL
+
+    image = Image.new("RGB", (width, height), (255, 255, 255))
+    draw = ImageDraw.Draw(image)
+
+    draw.text(
+        (left, HEATMAP_PADDING), heatmap_title(daily, year), fill=text_color, font=title_font
+    )
+    for column, label in _month_x_positions(year, start_monday):
+        x = left + column * (HEATMAP_CELL + HEATMAP_GAP)
+        if x + draw.textlength(label, font=label_font) > width - HEATMAP_PADDING:
+            continue
+        draw.text((x, HEATMAP_PADDING + 22), label, fill=muted_color, font=label_font)
+
+    for week, column in enumerate(grid):
+        for weekday, level in enumerate(column):
+            if level is None:
+                continue
+            x = left + week * (HEATMAP_CELL + HEATMAP_GAP)
+            y = grid_top + weekday * (HEATMAP_CELL + HEATMAP_GAP)
+            draw.rounded_rectangle(
+                [x, y, x + HEATMAP_CELL - 1, y + HEATMAP_CELL - 1],
+                radius=HEATMAP_RADIUS,
+                fill=HEATMAP_COLORS[level],
+            )
+
+    legend_y = height - HEATMAP_PADDING - HEATMAP_CELL + 1
+    more_text = "More"
+    less_text = "Less"
+    more_x = width - HEATMAP_PADDING - draw.textlength(more_text, font=label_font)
+    draw.text((more_x, legend_y), more_text, fill=muted_color, font=label_font)
+    cells_width = len(HEATMAP_COLORS) * HEATMAP_CELL + (len(HEATMAP_COLORS) - 1) * HEATMAP_GAP
+    cells_x = more_x - 6 - cells_width
+    for index, color in enumerate(HEATMAP_COLORS):
+        x = cells_x + index * (HEATMAP_CELL + HEATMAP_GAP)
+        draw.rounded_rectangle(
+            [x, legend_y, x + HEATMAP_CELL - 1, legend_y + HEATMAP_CELL - 1],
+            radius=HEATMAP_RADIUS,
+            fill=color,
+        )
+    less_x = cells_x - 6 - draw.textlength(less_text, font=label_font)
+    draw.text((less_x, legend_y), less_text, fill=muted_color, font=label_font)
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", optimize=True)
+    return buffer.getvalue()

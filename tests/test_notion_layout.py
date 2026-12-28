@@ -1,18 +1,17 @@
 """notion_layout 的单元测试（纯函数，不联网）。"""
 
+import io
 import json
-import struct
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from notion_layout import (
     DEFAULT_LAYOUT,
-    HEATMAP_CELL,
-    HEATMAP_GAP,
-    HEATMAP_PADDING,
+    HEATMAP_COLORS,
     NO_CHAPTER,
     build_book_blocks,
     build_stats_blocks,
@@ -21,8 +20,8 @@ from notion_layout import (
     database_properties,
     format_duration,
     group_chapters,
-    heatmap_grid,
     heatmap_level,
+    heatmap_title,
     image_block,
     iso_time,
     load_layout,
@@ -30,6 +29,7 @@ from notion_layout import (
     page_properties,
     render_heatmap_png,
     rich_text,
+    year_grid,
 )
 from tests.factories import make_book, make_highlight, make_stats, make_thought
 
@@ -353,28 +353,54 @@ def test_heatmap_level_thresholds(seconds: int, expected: int) -> None:
     assert heatmap_level(seconds) == expected
 
 
-def test_heatmap_grid_aligns_to_weeks_and_zeros_future_days() -> None:
-    """网格按周一对齐；today 之后的日期一律为 0。"""
-    daily = {"2024-12-23": 100, "2025-01-01": 4000, "2025-01-02": 9999}
+def test_year_grid_aligns_weeks_and_skips_outside_and_future_days() -> None:
+    """按周一列对齐；年份外和 today 之后的格子为 None；等级正确。"""
+    daily = {"2024-12-31": 500, "2025-01-01": 4000, "2025-01-02": 100}
 
-    grid = heatmap_grid(daily, date(2025, 1, 1), 14)
+    grid = year_grid(daily, 2025, today=date(2025, 1, 10))
 
-    assert len(grid) == 2
+    assert len(grid) == 53
     assert all(len(column) == 7 for column in grid)
-    assert grid[0][0] == 1
-    assert grid[1][2] == 4
-    assert grid[1][3] == 0
+    # 2025-01-01 是周三：第一列周一是 2024-12-30，周一/周二不属于 2025
+    assert grid[0][0] is None
+    assert grid[0][1] is None
+    assert grid[0][2] == 4
+    assert grid[0][3] == 1
+    # 2025-01-10 之后的周六（01-11）不画
+    assert grid[1][5] is None
 
 
-def test_render_heatmap_png_is_valid_png() -> None:
-    """渲染出的 PNG 尺寸正确且内容稳定（同输入同 hash）。"""
-    png = render_heatmap_png({"2025-01-05": 4000}, date(2025, 1, 5), 14)
+def test_heatmap_title_formats_total_hours() -> None:
+    """标题按年份汇总小时数；不足 0.1 小时显示分钟。"""
+    assert (
+        heatmap_title({"2025-01-01": 3600, "2025-01-02": 1800}, 2025)
+        == "2025: 1.5 hours"
+    )
+    assert (
+        heatmap_title({"2025-01-01": 5 * 3600, "2024-12-31": 9999}, 2025)
+        == "2025: 5 hours"
+    )
+    assert heatmap_title({"2025-01-01": 120}, 2025) == "2025: 2 min"
+    assert heatmap_title({}, 2025) == "2025: 0 min"
+
+
+def test_render_heatmap_png_has_palette_colors_and_is_stable() -> None:
+    """渲染出的 PNG 包含各等级颜色，且同输入结果稳定。"""
+    daily = {"2025-01-01": 4000, "2025-01-02": 600}
+
+    png = render_heatmap_png(daily, 2025, date(2025, 1, 10))
 
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
-    width, height = struct.unpack(">II", png[16:24])
-    assert width == HEATMAP_PADDING * 2 + 2 * HEATMAP_CELL + HEATMAP_GAP
-    assert height == HEATMAP_PADDING * 2 + 7 * HEATMAP_CELL + 6 * HEATMAP_GAP
-    assert bytes_hash(png) == bytes_hash(render_heatmap_png({"2025-01-05": 4000}, date(2025, 1, 5), 14))
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    assert image.width > 400
+    assert image.height > 100
+    colors = {color for _, color in image.getcolors(maxcolors=1_000_000)}
+    assert HEATMAP_COLORS[4] in colors  # 2025-01-01 >= 60 分钟
+    assert HEATMAP_COLORS[1] in colors  # 2025-01-02 < 15 分钟
+    assert HEATMAP_COLORS[0] in colors  # 无阅读的空白格
+    assert bytes_hash(png) == bytes_hash(
+        render_heatmap_png(daily, 2025, date(2025, 1, 10))
+    )
 
 
 def test_content_hash_changes_with_content() -> None:
