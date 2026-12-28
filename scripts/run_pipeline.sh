@@ -5,6 +5,9 @@
 
 set -euo pipefail
 
+# 输出到 journal/日志文件时实时刷新（Python 默认会块缓冲，看不到实时进度）
+export PYTHONUNBUFFERED=1
+
 cd "$(dirname "$0")/.."
 
 # systemd/launchd 的环境变量很精简（系统级 unit 可能没有 HOME），所以都做兜底
