@@ -1,0 +1,8 @@
+[Unit]
+Description=reading-rag pipeline (WeRead -> local data -> Notion)
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO_DIR__
+Environment=PATH=__UV_DIR__:/usr/local/bin:/usr/bin:/bin
+ExecStart=__REPO_DIR__/scripts/run_pipeline.sh
