@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from jsonio import read_json, write_json_atomic
-from notion_api import make_client
+from notion_api import load_env, make_client
 from notion_layout import database_properties, load_layout
 
 IDS_FILE = Path(os.getenv("WEREAD_DATA_DIR", "./data")) / "notion_ids.json"
@@ -87,6 +87,7 @@ def add_missing_properties(client: Any, database_id: str, layout: dict[str, Any]
 
 def main() -> None:
     """命令行入口。"""
+    load_env()
     token = os.getenv("NOTION_TOKEN")
     if not token:
         print("❌ 需要设置环境变量 NOTION_TOKEN")

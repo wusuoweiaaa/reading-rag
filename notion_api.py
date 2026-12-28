@@ -7,12 +7,23 @@ notion-client 3.x 默认使用 2025-09-03 版本（数据库拆成 data sources�
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from notion_client import Client, helpers
 
 NOTION_VERSION = "2022-06-28"
 BLOCK_BATCH_SIZE = 100
+
+
+def load_env(env_file: Path | None = None) -> None:
+    """读取 .env（不覆盖已有的环境变量）。
+
+    Args:
+        env_file: 指定 .env 路径；None 表示本文件所在目录（仓库根目录）的 .env。
+    """
+    load_dotenv(env_file or Path(__file__).resolve().parent / ".env")
 
 
 @dataclass

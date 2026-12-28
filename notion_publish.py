@@ -22,6 +22,7 @@ from jsonio import read_json, write_json_atomic
 from notion_api import (
     Pace,
     create_page_with_blocks,
+    load_env,
     make_client,
     replace_children,
     upload_png,
@@ -308,6 +309,7 @@ def _id_from_file(ids: Any, key: str) -> str:
 
 def main() -> None:
     """命令行入口。"""
+    load_env()
     parser = argparse.ArgumentParser(description="把 data/ 分层数据发布到 Notion")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划,不发请求")
     parser.add_argument(

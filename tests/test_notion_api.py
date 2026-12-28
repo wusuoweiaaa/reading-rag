@@ -1,6 +1,8 @@
 """notion_api 的单元测试（用假客户端，不联网）。"""
 
+import os
 import types
+from pathlib import Path
 from typing import Any
 
 from notion_api import (
@@ -8,6 +10,7 @@ from notion_api import (
     append_blocks,
     create_page_with_blocks,
     list_children,
+    load_env,
     replace_children,
     upload_png,
 )
@@ -139,6 +142,17 @@ def test_create_page_with_blocks_passes_cover_when_present() -> None:
 
     assert client.pages_created[0]["cover"] == cover
     assert "cover" not in client.pages_created[1]
+
+
+def test_load_env_reads_dotenv_file(tmp_path: Path, monkeypatch: Any) -> None:
+    """load_env 能把 .env 里的 NOTION_TOKEN 读进环境变量。"""
+    monkeypatch.delenv("NOTION_TOKEN", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("NOTION_TOKEN=dummy-token\n", encoding="utf-8")
+
+    load_env(env_file)
+
+    assert os.environ.get("NOTION_TOKEN") == "dummy-token"
 
 
 def test_upload_png_runs_create_send_complete() -> None:
