@@ -473,16 +473,16 @@ def test_sync_year_options_writes_years_descending(tmp_path: Path) -> None:
 
     names = sync_year_options(client, dataset, options, state)
 
-    assert names == ["2026 · 1 本", "2025 · 1 本", "2024 · 1 本"]
+    assert names == ["① 2026 · 1 本", "② 2025 · 1 本", "③ 2024 · 1 本"]
     path, method, body = client.requests[0]
     assert (path, method) == ("databases/db_1", "PATCH")
     year_property = options.layout["properties"]["year"]
     assert body["properties"][year_property] == {
         "select": {
             "options": [
-                {"name": "2026 · 1 本"},
-                {"name": "2025 · 1 本"},
-                {"name": "2024 · 1 本"},
+                {"name": "① 2026 · 1 本"},
+                {"name": "② 2025 · 1 本"},
+                {"name": "③ 2024 · 1 本"},
             ]
         }
     }
@@ -498,8 +498,8 @@ def test_sync_year_options_keeps_existing_option_ids(tmp_path: Path) -> None:
             "type": "select",
             "select": {
                 "options": [
-                    {"id": "opt_2025", "name": "2025 · 1 本", "color": "blue"},
-                    {"id": "opt_2026", "name": "2026 · 1 本", "color": "green"},
+                    {"id": "opt_2025", "name": "② 2025 · 1 本", "color": "blue"},
+                    {"id": "opt_2026", "name": "① 2026 · 1 本", "color": "green"},
                 ]
             },
         }
@@ -516,8 +516,8 @@ def test_sync_year_options_keeps_existing_option_ids(tmp_path: Path) -> None:
     _, _, body = client.requests[0]
     sent = body["properties"][year_property]["select"]["options"]
     assert sent == [
-        {"id": "opt_2026", "name": "2026 · 1 本", "color": "green"},
-        {"id": "opt_2025", "name": "2025 · 1 本", "color": "blue"},
+        {"id": "opt_2026", "name": "① 2026 · 1 本", "color": "green"},
+        {"id": "opt_2025", "name": "② 2025 · 1 本", "color": "blue"},
     ]
 
 
@@ -531,8 +531,8 @@ def test_sync_year_options_warns_when_order_not_saved(tmp_path: Path) -> None:
             "type": "select",
             "select": {
                 "options": [
-                    {"id": "opt_2025", "name": "2025 · 1 本"},
-                    {"id": "opt_2026", "name": "2026 · 1 本"},
+                    {"id": "opt_2025", "name": "② 2025 · 1 本"},
+                    {"id": "opt_2026", "name": "① 2026 · 1 本"},
                 ]
             },
         }
@@ -573,10 +573,10 @@ def test_sync_year_options_adds_other_year_option(tmp_path: Path) -> None:
 
     names = sync_year_options(client, dataset, options, {})
 
-    assert names == ["其他年份 · 1 本"]
+    assert names == ["① 其他年份 · 1 本"]
     _, _, body = client.requests[0]
     assert body["properties"][year_property] == {
-        "select": {"options": [{"name": "其他年份 · 1 本"}]}
+        "select": {"options": [{"name": "① 其他年份 · 1 本"}]}
     }
 
 

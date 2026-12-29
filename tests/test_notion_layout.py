@@ -470,10 +470,10 @@ def test_book_year_prefers_last_read_time_then_note_time() -> None:
 
 
 def test_progress_bar_rich_text_fills_green_and_grays_the_rest() -> None:
-    """65% → 百分数在前 + 8 格绿 + 4 格灰（总宽 12 格）。"""
+    """65% → 百分数在前 + 7 格绿 + 3 格灰（总宽 10 格）。"""
     segments = progress_bar_rich_text(make_book(reading_progress=65))
 
-    assert [seg["text"]["content"] for seg in segments] == ["65% ", "━━━━━━━━", "────"]
+    assert [seg["text"]["content"] for seg in segments] == ["65% ", "███████", "░░░"]
     assert segments[1]["annotations"] == {"color": "green"}
     assert segments[2]["annotations"] == {"color": "gray"}
     assert segments[0].get("annotations") is None
@@ -485,8 +485,8 @@ def test_progress_bar_rich_text_handles_zero_and_full() -> None:
     full_segments = progress_bar_rich_text(make_book(reading_progress=100))
     unknown_segments = progress_bar_rich_text(make_book(reading_progress=None))
 
-    assert [seg["text"]["content"] for seg in zero_segments] == ["0% ", "─" * 12]
-    assert [seg["text"]["content"] for seg in full_segments] == ["100% ", "━" * 12]
+    assert [seg["text"]["content"] for seg in zero_segments] == ["0% ", "░" * 10]
+    assert [seg["text"]["content"] for seg in full_segments] == ["100% ", "█" * 10]
     assert unknown_segments == rich_text("")
 
 
@@ -518,7 +518,7 @@ def test_page_properties_include_bookshelf_columns() -> None:
     bar_text = "".join(
         seg["text"]["content"] for seg in properties[names["progressBar"]]["rich_text"]
     )
-    assert bar_text == "50% ━━━━━━──────"
+    assert bar_text == "50% █████░░░░░"
     assert properties[names["readTime"]]["rich_text"][0]["text"]["content"] == (
         "2 小时 28 分钟"
     )
@@ -575,10 +575,10 @@ def test_year_select_options_are_descending() -> None:
     ]
 
     assert year_select_options(books) == [
-        {"name": "2026 · 1 本"},
-        {"name": "2025 · 2 本"},
-        {"name": "2024 · 1 本"},
-        {"name": "其他年份 · 1 本"},
+        {"name": "① 2026 · 1 本"},
+        {"name": "② 2025 · 2 本"},
+        {"name": "③ 2024 · 1 本"},
+        {"name": "④ 其他年份 · 1 本"},
     ]
 
 
@@ -589,7 +589,7 @@ def test_year_name_map_marks_books_without_year_as_other() -> None:
         make_book(book_id="2", last_read_time=None, last_note_time=None),
     ]
 
-    assert year_name_map(books) == {2025: "2025 · 1 本", None: "其他年份 · 1 本"}
+    assert year_name_map(books) == {2025: "① 2025 · 1 本", None: "② 其他年份 · 1 本"}
 
 
 def test_page_properties_uses_other_year_option_for_unknown_year() -> None:
@@ -611,9 +611,9 @@ def test_year_name_map_matches_select_options() -> None:
         make_book(book_id="2", last_read_time="2025-06-06 10:00"),
     ]
 
-    assert year_name_map(books) == {2025: "2025 · 2 本"}
+    assert year_name_map(books) == {2025: "① 2025 · 2 本"}
     option_names = [option["name"] for option in year_select_options(books)]
-    assert option_names == ["2025 · 2 本"]
+    assert option_names == ["① 2025 · 2 本"]
 
 
 def test_page_properties_use_year_name_map_when_given() -> None:

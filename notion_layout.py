@@ -26,14 +26,17 @@ STATUS_READING = "在读"
 STATUS_WANT = "想读"
 STATUS_OPTIONS = (STATUS_DONE, STATUS_READING, STATUS_WANT)
 
-# 进度条字符（12 格）：━ 已读（绿） + ─ 未读（灰），细横线比方块字符更接近真实进度条
 # 没有最近阅读/笔记时间的书归到这个选项（Notion 默认会把空值显示成「无年份」）
 YEAR_OTHER = "其他年份"
 
+# 年份选项的序号前缀：Notion 分组按选项名字母序排，加序号后字母序 = 年份倒序
+YEAR_RANK_SYMBOLS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
-PROGRESS_BAR_WIDTH = 12
-PROGRESS_BAR_FILLED = "━"
-PROGRESS_BAR_EMPTY = "─"
+# 进度条字符（10 格）：█ 已读（绿） + ░ 未读（灰）。
+# 细横线（━/─）在卡片里太细几乎看不出绿色，所以用满格方块。
+PROGRESS_BAR_WIDTH = 10
+PROGRESS_BAR_FILLED = "█"
+PROGRESS_BAR_EMPTY = "░"
 
 # 热力图配色：GitHub 绿，等级 0-4（无阅读 / <15 分钟 / <30 分钟 / <60 分钟 / >=60 分钟）
 HEATMAP_COLORS: list[tuple[int, int, int]] = [
@@ -353,17 +356,34 @@ def year_counts(books: list[dict[str, Any]]) -> dict[int, int]:
     return counts
 
 
-def year_option_name(year: int, count: int) -> str:
-    """年份选项名（Notion 分组标题直接显示它）：``2026 · 87 本``。
+def year_rank_symbol(rank: int) -> str:
+    """序号转成 ①②③… 前缀；超过 20 个（不太可能）就用数字。
+
+    Args:
+        rank: 从 0 开始的序号（0 = 最新年份）。
+
+    Returns:
+        前缀字符串。
+    """
+    if rank < len(YEAR_RANK_SYMBOLS):
+        return YEAR_RANK_SYMBOLS[rank]
+    return f"{rank + 1}."
+
+
+def year_option_name(year: int, count: int, rank: int = 0) -> str:
+    """年份选项名（Notion 分组标题直接显示它）：``① 2026 · 87 本``。
+
+    带序号是为了让按名字排序 = 年份倒序（Notion 分组顺序不认选项顺序）。
 
     Args:
         year: 四位数年份。
         count: 该年份的书本数。
+        rank: 倒序序号，0 表示最新年份。
 
     Returns:
         写成 select 选项名的字符串。
     """
-    return f"{year} · {count} 本"
+    return f"{year_rank_symbol(rank)} {year} · {count} 本"
 
 
 def year_name_map(books: list[dict[str, Any]]) -> dict[int | None, str]:
@@ -379,24 +399,27 @@ def year_name_map(books: list[dict[str, Any]]) -> dict[int | None, str]:
     """
     counts = year_counts(books)
     other_count = sum(1 for book in books if not book_year(book))
+    years = sorted(counts, reverse=True)
     mapping: dict[int | None, str] = {
-        year: year_option_name(year, counts[year]) for year in counts
+        year: year_option_name(year, counts[year], rank)
+        for rank, year in enumerate(years)
     }
     if other_count:
-        mapping[None] = year_other_option_name(other_count)
+        mapping[None] = year_other_option_name(other_count, len(years))
     return mapping
 
 
-def year_other_option_name(count: int) -> str:
-    """没有年份的书对应的选项名：``其他年份 · 35 本``。
+def year_other_option_name(count: int, rank: int = 0) -> str:
+    """没有年份的书对应的选项名：``⑨ 其他年份 · 35 本``。
 
     Args:
         count: 没有年份的书本数。
+        rank: 倒序序号（排在所有年份之后）。
 
     Returns:
         选项名。
     """
-    return f"{YEAR_OTHER} · {count} 本"
+    return f"{year_rank_symbol(rank)} {YEAR_OTHER} · {count} 本"
 
 
 def year_select_options(books: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -409,13 +432,14 @@ def year_select_options(books: list[dict[str, Any]]) -> list[dict[str, str]]:
         选项列表，如 ``[{"name": "2026 · 87 本"}, ..., {"name": "其他年份 · 35 本"}]``。
     """
     counts = year_counts(books)
+    years = sorted(counts, reverse=True)
     options = [
-        {"name": year_option_name(year, counts[year])}
-        for year in sorted(counts, reverse=True)
+        {"name": year_option_name(year, counts[year], rank)}
+        for rank, year in enumerate(years)
     ]
     other_count = sum(1 for book in books if not book_year(book))
     if other_count:
-        options.append({"name": year_other_option_name(other_count)})
+        options.append({"name": year_other_option_name(other_count, len(years))})
     return options
 
 
