@@ -438,8 +438,27 @@ def test_book_status_infers_done_reading_want_and_unknown() -> None:
     assert book_status(make_book(finish_reading=1, reading_progress=100)) == "已读"
     assert book_status(make_book(finish_reading=0, reading_progress=8)) == "在读"
     assert book_status(make_book(finish_reading=0, reading_progress=0)) == "想读"
-    assert book_status(make_book(finish_reading=0, reading_progress=None)) is None
+    assert (
+        book_status(make_book(finish_reading=0, reading_progress=None, has_notes=False, in_shelf=False))
+        is None
+    )
     assert book_status(make_book(finish_reading=0, reading_progress=0, in_shelf=False)) is None
+
+
+def test_book_status_falls_back_when_progress_unknown() -> None:
+    """进度未知时：有阅读时长或记过笔记算在读，在书架算想读，都没有才留空。"""
+    assert book_status(make_book(reading_progress=None, read_seconds=300)) == "在读"
+    assert book_status(make_book(reading_progress=None, has_notes=True)) == "在读"
+    assert (
+        book_status(make_book(reading_progress=None, has_notes=False, in_shelf=True))
+        == "想读"
+    )
+    assert (
+        book_status(
+            make_book(reading_progress=None, has_notes=False, in_shelf=False, read_seconds=0)
+        )
+        is None
+    )
 
 
 def test_book_year_prefers_last_read_time_then_note_time() -> None:
@@ -515,7 +534,14 @@ def test_page_properties_leave_status_and_year_empty_when_unknown() -> None:
     names = layout["properties"]
 
     properties = page_properties(
-        make_book(reading_progress=None, last_read_time=None, last_note_time=None), layout
+        make_book(
+            reading_progress=None,
+            last_read_time=None,
+            last_note_time=None,
+            has_notes=False,
+            in_shelf=False,
+        ),
+        layout,
     )
 
     assert properties[names["status"]] == {"select": None}

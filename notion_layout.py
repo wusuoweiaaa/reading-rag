@@ -240,8 +240,9 @@ def format_duration(seconds: float | None) -> str:
 def book_status(book: dict[str, Any]) -> str | None:
     """按读完状态和阅读进度推断书架卡片用的状态标签。
 
-    已读完 → 已读；进度 > 0 → 在读；在书架但进度为 0 → 想读；
-    进度未知（None）时留空，不猜。
+    已读完 → 已读；进度 > 0 → 在读；进度 0 且在书架 → 想读。
+    进度未知时按旁证兜底：有阅读时长或记过笔记 → 在读，在书架 → 想读；
+    都没有才留空（不瞎猜）。
 
     Args:
         book: data/books.json 里的一条记录。
@@ -252,9 +253,12 @@ def book_status(book: dict[str, Any]) -> str | None:
     if book.get("finishReading") == 1:
         return STATUS_DONE
     progress = book.get("readingProgress")
-    if progress is None:
-        return None
-    if progress > 0:
+    if progress is not None:
+        if progress > 0:
+            return STATUS_READING
+        return STATUS_WANT if book.get("inShelf") else None
+    # 进度未知的兜底：读过（有时长）或记过笔记就是「在读」
+    if (book.get("readSeconds") or 0) > 0 or book.get("hasNotes"):
         return STATUS_READING
     if book.get("inShelf"):
         return STATUS_WANT
