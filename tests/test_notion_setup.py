@@ -168,6 +168,7 @@ def test_add_missing_properties_patches_only_missing_columns() -> None:
             names["status"],
             names["year"],
             names["readTime"],
+            names["progressBar"],
         ]
     )
     path, method, body = client.patched[0]
@@ -222,6 +223,7 @@ def test_fix_property_types_patches_number_year_to_select() -> None:
     path, method, body = client.patched[0]
     assert (path, method) == ("databases/db_1", "PATCH")
     assert body["properties"][names["year"]] == {"select": {"options": []}}
+
 
 
 def test_fix_property_types_noop_when_types_match() -> None:
