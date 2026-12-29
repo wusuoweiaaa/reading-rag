@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在 Linux 服务器上安装 reading-rag 定时任务。
 # root → 系统级 systemd（/etc/systemd/system）；普通用户 → systemd --user；
-# 都没有 systemd → 退回 cron。定时：每 3 天 09:00（错过会补跑）。
+# 都没有 systemd → 退回 cron。定时：每天 00:00（错过会补跑）。
 # 用法：在仓库目录执行 ./deploy/install_server.sh
 
 set -euo pipefail
@@ -50,15 +50,15 @@ if command -v systemctl >/dev/null 2>&1; then
     loginctl enable-linger "$USER" 2>/dev/null \
       || echo "⚠️  loginctl enable-linger 失败：退出登录后定时任务可能不跑"
   fi
-  echo "✅ systemd timer 已启用（每 3 天 09:00）: $UNIT_DIR"
+  echo "✅ systemd timer 已启用（每天 00:00）: $UNIT_DIR"
   echo "   查看定时器: ${SYSTEMCTL[*]} list-timers | grep reading-rag"
   echo "   立即执行:   ${SYSTEMCTL[*]} start reading-rag.service"
   echo "   查看日志:   ${JOURNALCTL[*]} -u reading-rag.service -n 50 --no-pager"
 else
   mkdir -p logs
-  CRON_LINE="0 9 */3 * * $REPO_DIR/scripts/run_pipeline.sh >> $REPO_DIR/logs/pipeline.log 2>&1"
+  CRON_LINE="0 0 * * * $REPO_DIR/scripts/run_pipeline.sh >> $REPO_DIR/logs/pipeline.log 2>&1"
   ( crontab -l 2>/dev/null | grep -v 'scripts/run_pipeline.sh' || true; echo "$CRON_LINE" ) | crontab -
-  echo "✅ 没有 systemd，已写入 crontab（每 3 天 09:00）"
+  echo "✅ 没有 systemd，已写入 crontab（每天 00:00）"
   echo "   查看: crontab -l"
   echo "   日志: tail -f $REPO_DIR/logs/pipeline.log"
 fi

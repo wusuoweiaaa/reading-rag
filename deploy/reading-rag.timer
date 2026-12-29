@@ -1,10 +1,11 @@
 [Unit]
-Description=Run reading-rag pipeline every 3 days
+Description=Run reading-rag pipeline daily
 
 [Timer]
-OnCalendar=*-*-01/3 09:00:00
+# 每天零点跑：跑完就能看到昨天一整天的新数据
+OnCalendar=*-*-* 00:00:00
 Persistent=true
-RandomizedDelaySec=10m
+# 不加 RandomizedDelaySec，保证真的在零点整触发（单机任务不需要错峰）
 Unit=reading-rag.service
 
 [Install]

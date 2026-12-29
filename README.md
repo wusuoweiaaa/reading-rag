@@ -113,5 +113,5 @@ systemctl start reading-rag.service
 journalctl -u reading-rag.service -n 50 --no-pager
 ```
 
-- 频率：改 `deploy/reading-rag.timer` 的 `OnCalendar=*-*-01/3 09:00:00`（每 3 天）；每天用 `*-*-* 09:00:00`，每周用 `Mon *-*-* 09:00:00`，改完 `systemctl --user daemon-reload && systemctl --user restart reading-rag.timer`
+- 频率：默认每天 00:00（`OnCalendar=*-*-* 00:00:00`）；想改时间就编辑 `deploy/reading-rag.timer` 后 `cp deploy/reading-rag.timer /etc/systemd/system/ && systemctl daemon-reload && systemctl restart reading-rag.timer`（普通用户把路径换成 `~/.config/systemd/user` 并加 `--user`）
 - 依赖：安装脚本用 `uv sync --no-dev`；如果服务器只跑同步 + Notion，可以后续把 RAG 依赖（torch/chromadb 等）拆成独立依赖组减小安装体积
