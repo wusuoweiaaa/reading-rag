@@ -357,8 +357,13 @@ def apply_readinfo(book: Book, info: dict[str, Any] | None) -> None:
     read_day = info.get("totalReadDay")
     if read_day is not None:
         book.readDays = int(read_day)
-    if book.readingProgress is None and info.get("readingProgress") is not None:
-        book.readingProgress = int(info["readingProgress"])
+    if book.readingProgress is None:
+        info_progress = info.get("readingProgress")
+        if info_progress is not None:
+            book.readingProgress = int(info_progress)
+        elif book.inShelf:
+            # readinfo 能返回这本书但没有进度 → 书架里从未打开过，按 0% 算（想读）
+            book.readingProgress = 0
     last_reading_date = info.get("lastReadingDate")
     if book.readUpdateTime is None and last_reading_date:
         book.readUpdateTime = int(last_reading_date)

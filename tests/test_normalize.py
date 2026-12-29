@@ -384,6 +384,29 @@ def test_build_books_applies_readinfo_to_shelf_only_books() -> None:
     assert book.lastReadTime is not None
 
 
+def test_build_books_treats_missing_readinfo_progress_as_zero_for_shelf() -> None:
+    """书架里的书 readinfo 没给进度 → 视为从未打开（0%，状态变「想读」）。"""
+    shelf_raw = {"books": [make_shelf_book(book_id="2002", read_update_time=0)]}
+    readinfo_raw = {"books": {"2002": make_readinfo(reading_progress=None)}}
+
+    books = norm.build_books([], shelf_raw, readinfo_raw)
+
+    assert books[0].readingProgress == 0
+    assert books[0].readSeconds == 8901
+
+
+def test_build_books_keeps_unknown_progress_for_non_shelf_books() -> None:
+    """不在书架里的书即使 readinfo 没给进度，也保持 None（不当成 0%）。"""
+    item = make_notebook_item(book_id="1001", reading_progress=None)
+    assets = [make_asset(book_id="1001", item=item)]
+    readinfo_raw = {"books": {"1001": make_readinfo(reading_progress=None)}}
+
+    books = norm.build_books(assets, None, readinfo_raw)
+
+    assert books[0].inShelf is False
+    assert books[0].readingProgress is None
+
+
 def test_build_books_keeps_notebook_progress_over_readinfo() -> None:
     """有笔记的书用 /user/notebooks 的进度（权威值），不被 readinfo 覆盖。"""
     assets = [make_asset(book_id="1001")]  # 概览里的 readingProgress 是 50
