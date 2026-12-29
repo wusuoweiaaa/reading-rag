@@ -16,6 +16,7 @@ from notion_publish import (
     publish_books,
     publish_bookshelf,
     publish_stats,
+    sync_year_options,
 )
 from tests.factories import make_book, make_highlight, make_stats, make_thought
 
@@ -31,6 +32,7 @@ class FakeClient:
         self.blocks_updated: list[tuple[str, dict[str, Any]]] = []
         self.page_children: dict[str, list[dict[str, Any]]] = {}
         self.uploads: list[dict[str, Any]] = []
+        self.requests: list[tuple[str, str, dict[str, Any]]] = []
         self.fail_next_create = False
         self._page_seq = 0
         self._upload_seq = 0
@@ -46,6 +48,12 @@ class FakeClient:
             send=self._send_upload,
             complete=self._complete_upload,
         )
+
+    def request(
+        self, path: str, method: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        self.requests.append((path, method, body or {}))
+        return {"id": "db_1"}
 
     def _create_page(self, **kwargs: Any) -> dict[str, Any]:
         if self.fail_next_create:
@@ -404,6 +412,55 @@ def test_publish_stats_and_bookshelf_share_one_heatmap_upload(tmp_path: Path) ->
     publish_bookshelf(client, _dataset(), make_stats(), options, state)
 
     assert [item["stage"] for item in client.uploads] == ["create", "send"]
+
+
+def test_sync_year_options_writes_years_descending(tmp_path: Path) -> None:
+    """年份 select 选项按倒序写回数据库（决定 Notion 分组顺序）。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+    dataset = _dataset(
+        books=[
+            make_book(book_id="1", last_read_time="2024-05-01 10:00"),
+            make_book(book_id="2", last_read_time="2026-01-02 10:00"),
+            make_book(book_id="3", last_read_time="2025-03-03 10:00"),
+        ]
+    )
+
+    names = sync_year_options(client, dataset, options, state)
+
+    assert names == ["2026", "2025", "2024"]
+    path, method, body = client.requests[0]
+    assert (path, method) == ("databases/db_1", "PATCH")
+    year_property = options.layout["properties"]["year"]
+    assert body["properties"][year_property] == {
+        "select": {"options": [{"name": "2026"}, {"name": "2025"}, {"name": "2024"}]}
+    }
+
+
+def test_sync_year_options_skips_when_unchanged(tmp_path: Path) -> None:
+    """选项顺序没变时不再发 PATCH。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    state: dict[str, Any] = {}
+    dataset = _dataset(books=[make_book(book_id="1", last_read_time="2025-03-03 10:00")])
+    sync_year_options(client, dataset, options, state)
+    client.requests.clear()
+
+    assert sync_year_options(client, dataset, options, state) == []
+    assert client.requests == []
+
+
+def test_sync_year_options_skips_without_years(tmp_path: Path) -> None:
+    """没有任何年份时不发请求。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    dataset = _dataset(
+        books=[make_book(book_id="1", last_read_time=None, last_note_time=None)]
+    )
+
+    assert sync_year_options(client, dataset, options, {}) == []
+    assert client.requests == []
 
 
 def test_load_dataset_groups_by_book_id(tmp_path: Path) -> None:

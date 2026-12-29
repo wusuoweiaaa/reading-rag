@@ -37,6 +37,7 @@ from notion_layout import (
     render_heatmap_png,
     rich_text,
     year_grid,
+    year_select_options,
 )
 from tests.factories import make_book, make_highlight, make_stats, make_thought
 
@@ -537,6 +538,23 @@ def test_bookshelf_summary_text_counts_books() -> None:
     text = bookshelf_summary_text(make_stats(), books)
 
     assert text == "累计阅读 2 小时 ｜ 书架 2 本 ｜ 读完 1 本 ｜ 有笔记 2 本"
+
+
+def test_year_select_options_are_descending() -> None:
+    """年份选项倒序（新的在前），Notion 分组顺序会跟着这个走。"""
+    books = [
+        make_book(book_id="1", last_read_time="2024-05-01 10:00"),
+        make_book(book_id="2", last_read_time="2026-01-02 10:00"),
+        make_book(book_id="3", last_read_time="2025-03-03 10:00"),
+        make_book(book_id="4", last_read_time="2025-06-06 10:00"),
+        make_book(book_id="5", last_read_time=None, last_note_time=None),
+    ]
+
+    assert year_select_options(books) == [
+        {"name": "2026"},
+        {"name": "2025"},
+        {"name": "2024"},
+    ]
 
 
 def test_build_bookshelf_blocks_order_and_hint() -> None:

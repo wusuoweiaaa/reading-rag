@@ -331,6 +331,22 @@ def progress_bar_rich_text(book: dict[str, Any]) -> list[dict[str, Any]]:
     return segments
 
 
+def year_select_options(books: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """年份 select 的选项列表：按年份倒序。
+
+    Notion 的分组顺序跟 select 选项顺序一致，所以把新的年份排在前面，
+    分组就自动是 2026 → 2025 → 2024…，不用手动拖。
+
+    Args:
+        books: data/books.json 的内容。
+
+    Returns:
+        选项列表，如 ``[{"name": "2026"}, {"name": "2025"}]``。
+    """
+    years = {book_year(book) for book in books if book_year(book)}
+    return [{"name": str(year)} for year in sorted(years, reverse=True)]
+
+
 def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
     """生成 Notion Database 的属性 schema（notion_setup 建库用）。
 

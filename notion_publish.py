@@ -41,6 +41,7 @@ from notion_layout import (
     page_cover,
     page_properties,
     render_heatmap_png,
+    year_select_options,
 )
 
 DATA_DIR = Path(os.getenv("WEREAD_DATA_DIR", "./data"))
@@ -410,6 +411,45 @@ def publish_bookshelf(
     return "updated"
 
 
+def sync_year_options(
+    client: Any, dataset: dict[str, Any], options: PublishOptions, state: dict[str, Any]
+) -> list[str]:
+    """把 年份 的 select 选项按倒序写回数据库，让分组自动是 2026 → 2025 → …
+
+    Notion 的「排序」只管组内卡片，分组的先后是由 select 的选项顺序决定的，
+    所以必须改 schema 才能确定降序。内容没变时不发请求。
+
+    Args:
+        client: Notion 客户端。
+        dataset: load_dataset 的返回值。
+        options: 发布参数。
+        state: data/notion_map.json 内容（原地更新）。
+
+    Returns:
+        按倒序排好的年份选项名列表；无需修改时返回空列表。
+    """
+    if not options.database_id:
+        return []
+    year_names = [option["name"] for option in year_select_options(dataset["books"])]
+    if not year_names:
+        return []
+    options_hash = content_hash(year_names)
+    if state.get("_yearOptions") == options_hash:
+        return []
+    year_property = options.layout["properties"]["year"]
+    body = {
+        "properties": {
+            year_property: {
+                "select": {"options": [{"name": name} for name in year_names]}
+            }
+        }
+    }
+    client.request(f"databases/{options.database_id}", "PATCH", body=body)
+    state["_yearOptions"] = options_hash
+    write_json_atomic(options.map_path, state, indent=2)
+    return year_names
+
+
 def _id_from_file(ids: Any, key: str) -> str:
     """从 notion_ids.json 内容里取 id。"""
     if isinstance(ids, dict):
@@ -480,6 +520,10 @@ def main() -> None:
         publish_bookshelf(
             client, dataset, stats if isinstance(stats, dict) else None, options, state
         )
+    if not args.dry_run:
+        year_names = sync_year_options(client, dataset, options, state)
+        if year_names:
+            print(f"🗓️  年份选项已按倒序同步: {' → '.join(year_names)}")
 
 
 if __name__ == "__main__":
