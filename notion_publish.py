@@ -508,7 +508,7 @@ def sync_year_options(
     if not year_names:
         return []
     # version 参与 hash：算法改了（例如要先回传 id）时能让旧状态失效、重跑一次
-    options_hash = content_hash({"version": 2, "years": year_names})
+    options_hash = content_hash({"version": 3, "years": year_names})
     if state.get("_yearOptions") == options_hash:
         return []
     year_property = options.layout["properties"]["year"]
