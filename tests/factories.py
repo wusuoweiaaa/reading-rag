@@ -122,6 +122,22 @@ def make_asset(
     return asset
 
 
+def make_readinfo(
+    reading_time: int | None = 8901,
+    total_read_day: int | None = 3,
+    reading_progress: int | None = 8,
+    last_reading_date: int | None = 1798473600,
+) -> dict[str, Any]:
+    """构造 /book/readinfo 的汇总记录（weread_readinfo.json 的单本值）。"""
+    return {
+        "readingTime": reading_time,
+        "totalReadDay": total_read_day,
+        "readingProgress": reading_progress,
+        "lastReadingDate": last_reading_date,
+        "beginReadingDate": 1747328990,
+    }
+
+
 def make_stats_raw() -> dict[str, Any]:
     """构造 weread_stats.json 内容（时间戳对应北京时间 2025-01-01/02、2026-01-01）。"""
     return {
@@ -151,6 +167,8 @@ def make_book(
     in_shelf: bool = True,
     finish_reading: int = 0,
     last_read_time: str | None = "2023-11-15 06:13",
+    read_seconds: int | None = None,
+    read_days: int | None = None,
 ) -> dict[str, Any]:
     """构造 data/books.json 里的一条记录。"""
     return {
@@ -173,6 +191,8 @@ def make_book(
         "finishReading": finish_reading,
         "readUpdateTime": 1700000000,
         "lastReadTime": last_read_time,
+        "readSeconds": read_seconds,
+        "readDays": read_days,
         "highlightCount": highlight_count,
         "thoughtCount": thought_count,
         "chapterCount": 1,

@@ -47,6 +47,12 @@ class Book(BaseModel):
     lastReadTime: str | None = Field(
         None, description="最近阅读时间（北京时间 YYYY-MM-DD HH:MM）"
     )
+    readSeconds: int | None = Field(
+        None, description="单本累计阅读秒数（/book/readinfo 的 readingTime）；未拓取时为 None"
+    )
+    readDays: int | None = Field(
+        None, description="单本阅读天数（/book/readinfo 的 totalReadDay）；未拓取时为 None"
+    )
     highlightCount: int = Field(0, description="本地实际导出的划线条数")
     thoughtCount: int = Field(0, description="本地实际导出的想法条数")
     chapterCount: int = Field(0, description="本地实际导出的章节数")

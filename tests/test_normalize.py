@@ -13,6 +13,7 @@ from tests.factories import (
     make_bookmark,
     make_chapter,
     make_notebook_item,
+    make_readinfo,
     make_review,
     make_shelf_book,
     make_stats_raw,
@@ -300,6 +301,7 @@ def test_normalize_writes_layered_files_and_notes(
     monkeypatch.setattr(norm, "RAW_DIR", raw_dir)
     monkeypatch.setattr(norm, "STATS_FILE", stats_file)
     monkeypatch.setattr(norm, "SHELF_FILE", tmp_path / "missing_shelf.json")
+    monkeypatch.setattr(norm, "READINFO_FILE", tmp_path / "missing_readinfo.json")
     monkeypatch.setattr(norm, "DATA_DIR", data_dir)
     monkeypatch.setattr(norm, "OUTPUT_FILE", notes_file)
 
@@ -347,6 +349,7 @@ def test_normalize_skips_stats_when_raw_stats_missing(
     monkeypatch.setattr(norm, "RAW_DIR", raw_dir)
     monkeypatch.setattr(norm, "STATS_FILE", tmp_path / "missing_stats.json")
     monkeypatch.setattr(norm, "SHELF_FILE", tmp_path / "missing_shelf.json")
+    monkeypatch.setattr(norm, "READINFO_FILE", tmp_path / "missing_readinfo.json")
     monkeypatch.setattr(norm, "DATA_DIR", data_dir)
     monkeypatch.setattr(norm, "OUTPUT_FILE", tmp_path / "notes.json")
 
@@ -355,3 +358,39 @@ def test_normalize_skips_stats_when_raw_stats_missing(
     meta = DataMeta(**json.loads((data_dir / "_meta.json").read_text("utf-8")))
     assert not (data_dir / "stats.json").exists()
     assert meta.counts["statsYears"] == 0
+
+
+def test_build_books_applies_readinfo_to_shelf_only_books() -> None:
+    """readinfo 给无笔记书架书补上时长、天数和进度/最近阅读时间。"""
+    shelf_raw = {"books": [make_shelf_book(book_id="2002", read_update_time=0)]}
+    readinfo_raw = {
+        "books": {
+            "2002": make_readinfo(
+                reading_time=8901,
+                total_read_day=3,
+                reading_progress=8,
+                last_reading_date=1798473600,
+            )
+        }
+    }
+
+    books = norm.build_books([], shelf_raw, readinfo_raw)
+
+    book = books[0]
+    assert book.readSeconds == 8901
+    assert book.readDays == 3
+    assert book.readingProgress == 8
+    assert book.readUpdateTime == 1798473600
+    assert book.lastReadTime is not None
+
+
+def test_build_books_keeps_notebook_progress_over_readinfo() -> None:
+    """有笔记的书用 /user/notebooks 的进度（权威值），不被 readinfo 覆盖。"""
+    assets = [make_asset(book_id="1001")]  # 概览里的 readingProgress 是 50
+    shelf_raw = {"books": [make_shelf_book(book_id="1001")]}
+    readinfo_raw = {"books": {"1001": make_readinfo(reading_progress=8)}}
+
+    books = norm.build_books(assets, shelf_raw, readinfo_raw)
+
+    assert books[0].readingProgress == 50
+    assert books[0].readSeconds == 8901

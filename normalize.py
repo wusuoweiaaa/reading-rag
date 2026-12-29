@@ -20,6 +20,7 @@ from jsonio import read_json, write_json_atomic
 RAW_DIR = Path(os.getenv("WEREAD_RAW_DIR", "./weread_raw_json"))
 STATS_FILE = Path(os.getenv("WEREAD_STATS_FILE", "./weread_stats.json"))
 SHELF_FILE = Path(os.getenv("WEREAD_SHELF_FILE", "./weread_shelf.json"))
+READINFO_FILE = Path(os.getenv("WEREAD_READINFO_FILE", "./weread_readinfo.json"))
 DATA_DIR = Path(os.getenv("WEREAD_DATA_DIR", "./data"))
 OUTPUT_FILE = Path(os.getenv("WEREAD_NOTES_FILE", "./notes.json"))
 
@@ -339,20 +340,49 @@ def build_shelf_book(
     )
 
 
+def apply_readinfo(book: Book, info: dict[str, Any] | None) -> None:
+    """把单本阅读时长信息补到 Book 上（原地修改）。
+
+    只回填缺失的进度/最近阅读时间，不覆盖 /user/notebooks 与书架里的值。
+
+    Args:
+        book: 待补充的 Book。
+        info: weread_readinfo.json 里的单本记录；没有时传 None。
+    """
+    if not info:
+        return
+    reading_time = info.get("readingTime")
+    if reading_time is not None:
+        book.readSeconds = int(reading_time)
+    read_day = info.get("totalReadDay")
+    if read_day is not None:
+        book.readDays = int(read_day)
+    if book.readingProgress is None and info.get("readingProgress") is not None:
+        book.readingProgress = int(info["readingProgress"])
+    last_reading_date = info.get("lastReadingDate")
+    if book.readUpdateTime is None and last_reading_date:
+        book.readUpdateTime = int(last_reading_date)
+        book.lastReadTime = ts_to_str(last_reading_date)
+
+
 def build_books(
-    assets: list[dict[str, Any]], shelf_raw: dict[str, Any] | None
+    assets: list[dict[str, Any]],
+    shelf_raw: dict[str, Any] | None,
+    readinfo_raw: dict[str, Any] | None = None,
 ) -> list[Book]:
     """合并有笔记的书和书架书（按 bookId 去重，有笔记的数据优先）。
 
     Args:
         assets: 原始 book json 内容列表（有笔记的书）。
         shelf_raw: weread_shelf.json 内容（可能没有）。
+        readinfo_raw: weread_readinfo.json 内容（可能没有，没有就不补时长）。
 
     Returns:
         Book 列表：先是有笔记的书，再是按最近阅读时间倒序的无笔记书架书。
     """
     shelf_books = (shelf_raw or {}).get("books") or []
     progress_by_book = (shelf_raw or {}).get("progress") or {}
+    readinfo_by_book = (readinfo_raw or {}).get("books") or {}
     shelf_by_id: dict[str, dict[str, Any]] = {}
     for shelf_book in shelf_books:
         book_id = str(shelf_book.get("bookId") or "")
@@ -364,13 +394,17 @@ def build_books(
     for asset in assets:
         book_id = _asset_book_id(asset)
         notebook_ids.add(book_id)
-        books.append(build_book(asset, shelf_by_id.get(book_id)))
+        notebook_book = build_book(asset, shelf_by_id.get(book_id))
+        apply_readinfo(notebook_book, readinfo_by_book.get(book_id))
+        books.append(notebook_book)
 
-    shelf_only = [
-        build_shelf_book(shelf_book, progress_by_book.get(book_id))
-        for book_id, shelf_book in shelf_by_id.items()
-        if book_id not in notebook_ids
-    ]
+    shelf_only: list[Book] = []
+    for book_id, shelf_book in shelf_by_id.items():
+        if book_id in notebook_ids:
+            continue
+        shelf_only_book = build_shelf_book(shelf_book, progress_by_book.get(book_id))
+        apply_readinfo(shelf_only_book, readinfo_by_book.get(book_id))
+        shelf_only.append(shelf_only_book)
     shelf_only.sort(key=lambda book: book.readUpdateTime or 0, reverse=True)
     books.extend(shelf_only)
     return books
@@ -525,7 +559,12 @@ def normalize() -> None:
     write_json_atomic(OUTPUT_FILE, flat_notes, indent=2)
 
     shelf_raw = read_json(SHELF_FILE)
-    books = build_books(assets, shelf_raw if isinstance(shelf_raw, dict) else None)
+    readinfo_raw = read_json(READINFO_FILE)
+    books = build_books(
+        assets,
+        shelf_raw if isinstance(shelf_raw, dict) else None,
+        readinfo_raw if isinstance(readinfo_raw, dict) else None,
+    )
     highlights = build_highlights(assets)
     thoughts = build_thoughts(assets)
     stats_raw = read_json(STATS_FILE)
@@ -547,6 +586,7 @@ def normalize() -> None:
             "rawDir": str(RAW_DIR),
             "shelfFile": str(SHELF_FILE),
             "statsFile": str(STATS_FILE),
+            "readinfoFile": str(READINFO_FILE),
         },
     )
 

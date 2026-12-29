@@ -348,3 +348,115 @@ def test_sync_shelf_reuses_cached_progress_when_unchanged(
 
     assert result is not None
     assert result["progress"] == {"2002": {"progress": 100}}
+
+
+def test_fetch_readinfo_maps_summary_fields(monkeypatch: Any) -> None:
+    """fetch_readinfo 只留汇总字段（时长/天数/进度/最近阅读时间），不存逐日明细。"""
+    calls: list[dict[str, Any]] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append({"api_name": api_name, "params": dict(params or {})})
+        return {
+            "readingTime": 8901,
+            "totalReadDay": 3,
+            "readingProgress": 8,
+            "readDetail": {
+                "lastReadingDate": 1798473600,
+                "beginReadingDate": 1747328990,
+                "data": [{"readDate": 1798300800, "readTime": 7199}],
+            },
+        }
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    info = sync.fetch_readinfo("3300075272")
+
+    assert info == {
+        "readingTime": 8901,
+        "totalReadDay": 3,
+        "readingProgress": 8,
+        "lastReadingDate": 1798473600,
+        "beginReadingDate": 1747328990,
+    }
+    assert calls == [
+        {"api_name": "/book/readinfo", "params": {"bookId": "3300075272"}}
+    ]
+
+
+def test_fetch_readinfo_falls_back_to_read_detail_totals(monkeypatch: Any) -> None:
+    """顶层没有时长/天数时回退读 readDetail 里的合计值。"""
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {
+            "readDetail": {
+                "totalReadingTime": 600,
+                "totalReadDay": 2,
+                "lastReadingDate": 1798473600,
+            }
+        }
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    info = sync.fetch_readinfo("1001")
+
+    assert info["readingTime"] == 600
+    assert info["totalReadDay"] == 2
+    assert info["readingProgress"] is None
+
+
+def test_sync_readinfo_reuses_cache_when_stamp_unchanged(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """第二次跑时进度/最近阅读时间没变 → 全部命中缓存，不发请求。"""
+    readinfo_file = tmp_path / "weread_readinfo.json"
+    monkeypatch.setattr(sync, "READINFO_FILE", readinfo_file)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    calls: list[str] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append(str((params or {}).get("bookId")))
+        return {"readingTime": 100, "totalReadDay": 1, "readingProgress": 5, "readDetail": {}}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+    items = [make_notebook_item(book_id="1001")]
+    shelf_books = [make_shelf_book(book_id="2002")]
+
+    first = sync.sync_readinfo(items, shelf_books)
+    readinfo_file.write_text(json.dumps(first, ensure_ascii=False), encoding="utf-8")
+    first_calls = list(calls)
+    calls.clear()
+    second = sync.sync_readinfo(items, shelf_books)
+
+    assert sorted(first["books"]) == ["1001", "2002"]
+    assert first_calls == ["1001", "2002"]
+    assert calls == []
+    assert sorted(second["books"]) == ["1001", "2002"]
+
+
+def test_sync_readinfo_refetches_when_read_time_changes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """最近阅读时间变化时只重拉那一本，其它继续用缓存。"""
+    readinfo_file = tmp_path / "weread_readinfo.json"
+    monkeypatch.setattr(sync, "READINFO_FILE", readinfo_file)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    calls: list[str] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append(str((params or {}).get("bookId")))
+        return {"readingTime": 100, "totalReadDay": 1, "readingProgress": 5, "readDetail": {}}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+    items = [make_notebook_item(book_id="1001")]
+    shelf_books = [make_shelf_book(book_id="2002", read_update_time=1700000500)]
+    first = sync.sync_readinfo(items, shelf_books)
+    readinfo_file.write_text(json.dumps(first, ensure_ascii=False), encoding="utf-8")
+    calls.clear()
+    shelf_books[0]["readUpdateTime"] = 1700009999
+
+    second = sync.sync_readinfo(items, shelf_books)
+
+    assert calls == ["2002"]
+    assert second["books"]["2002"]["stamp"] == sync.readinfo_stamp(
+        None, shelf_books[0]
+    )
