@@ -433,12 +433,61 @@ def ensure_database_schema(
     return added, fixed
 
 
+def _select_option_names(database: dict[str, Any], property_name: str) -> list[str]:
+    """取某个 select 属性当前的选项名（按选项顺序）。
+
+    Args:
+        database: databases.retrieve 的回包。
+        property_name: 属性名。
+
+    Returns:
+        选项名列表。
+    """
+    prop = (database.get("properties") or {}).get(property_name) or {}
+    options = (prop.get("select") or {}).get("options") or []
+    return [str(option.get("name") or "") for option in options]
+
+
+def build_year_options_payload(
+    database: dict[str, Any], property_name: str, year_names: list[str]
+) -> list[dict[str, Any]]:
+    """构造年份 select 选项列表：按 year_names 顺序，并带上已有选项的 id/颜色。
+
+    不带 id 时 Notion 会认为选项已存在而不重排，所以必须把现有选项的 id 回传。
+
+    Args:
+        database: databases.retrieve 的回包。
+        property_name: 年份属性名。
+        year_names: 期望的选项顺序。
+
+    Returns:
+        select options 数组。
+    """
+    prop = (database.get("properties") or {}).get(property_name) or {}
+    existing_options = (prop.get("select") or {}).get("options") or []
+    existing_by_name = {str(option.get("name")): option for option in existing_options}
+    payload: list[dict[str, Any]] = []
+    for name in year_names:
+        option = existing_by_name.get(name)
+        if option is None:
+            payload.append({"name": name})
+            continue
+        payload.append(
+            {
+                "id": option.get("id"),
+                "name": name,
+                "color": option.get("color") or "default",
+            }
+        )
+    return payload
+
+
 def sync_year_options(
     client: Any, dataset: dict[str, Any], options: PublishOptions, state: dict[str, Any]
 ) -> list[str]:
     """把 年份 的 select 选项按倒序写回数据库，让分组自动是 2026 → 2025 → …
 
-    Notion 的「排序」只管组内卡片，分组的先后是由 select 的选项顺序决定的，
+    Notion 的「排序」只管组内卡片，分组的先后由 select 的选项顺序决定，
     所以必须改 schema 才能确定降序。内容没变时不发请求。
 
     Args:
@@ -455,18 +504,28 @@ def sync_year_options(
     year_names = [option["name"] for option in year_select_options(dataset["books"])]
     if not year_names:
         return []
-    options_hash = content_hash(year_names)
+    # version 参与 hash：算法改了（例如要先回传 id）时能让旧状态失效、重跑一次
+    options_hash = content_hash({"version": 2, "years": year_names})
     if state.get("_yearOptions") == options_hash:
         return []
     year_property = options.layout["properties"]["year"]
-    body = {
-        "properties": {
-            year_property: {
-                "select": {"options": [{"name": name} for name in year_names]}
-            }
-        }
-    }
+    database = client.databases.retrieve(database_id=options.database_id)
+    payload = build_year_options_payload(database, year_property, year_names)
+    body = {"properties": {year_property: {"select": {"options": payload}}}}
     client.request(f"databases/{options.database_id}", "PATCH", body=body)
+
+    # 回读确认：Notion 有时候不真的按新顺序保存，这时只能手动拖一下分组
+    saved_names = _select_option_names(
+        client.databases.retrieve(database_id=options.database_id), year_property
+    )
+    if saved_names and saved_names != year_names:
+        print(
+            "⚠️  Notion 没按倒序保存年份选项（当前顺序 "
+            f"{' → '.join(saved_names)}）；请在分组标题上手动拖动一次，"
+            "拖完脚本不会再改它"
+        )
+        return []
+
     state["_yearOptions"] = options_hash
     write_json_atomic(options.map_path, state, indent=2)
     return year_names

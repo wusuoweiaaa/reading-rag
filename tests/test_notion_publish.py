@@ -34,6 +34,8 @@ class FakeClient:
         self.page_children: dict[str, list[dict[str, Any]]] = {}
         self.uploads: list[dict[str, Any]] = []
         self.requests: list[tuple[str, str, dict[str, Any]]] = []
+        self.database_properties: dict[str, Any] = {}
+        self.databases = types.SimpleNamespace(retrieve=self._retrieve_database)
         self.fail_next_create = False
         self._page_seq = 0
         self._upload_seq = 0
@@ -55,6 +57,9 @@ class FakeClient:
     ) -> dict[str, Any]:
         self.requests.append((path, method, body or {}))
         return {"id": "db_1"}
+
+    def _retrieve_database(self, database_id: str) -> dict[str, Any]:
+        return {"id": database_id, "properties": self.database_properties}
 
     def _create_page(self, **kwargs: Any) -> dict[str, Any]:
         if self.fail_next_create:
@@ -475,6 +480,67 @@ def test_sync_year_options_writes_years_descending(tmp_path: Path) -> None:
     assert body["properties"][year_property] == {
         "select": {"options": [{"name": "2026"}, {"name": "2025"}, {"name": "2024"}]}
     }
+
+
+def test_sync_year_options_keeps_existing_option_ids(tmp_path: Path) -> None:
+    """重排时回传已有选项的 id/颜色（不带 id Notion 不会真的重排）。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    year_property = options.layout["properties"]["year"]
+    client.database_properties = {
+        year_property: {
+            "type": "select",
+            "select": {
+                "options": [
+                    {"id": "opt_2025", "name": "2025", "color": "blue"},
+                    {"id": "opt_2026", "name": "2026", "color": "green"},
+                ]
+            },
+        }
+    }
+    dataset = _dataset(
+        books=[
+            make_book(book_id="1", last_read_time="2025-03-03 10:00"),
+            make_book(book_id="2", last_read_time="2026-01-02 10:00"),
+        ]
+    )
+
+    sync_year_options(client, dataset, options, {})
+
+    _, _, body = client.requests[0]
+    sent = body["properties"][year_property]["select"]["options"]
+    assert sent == [
+        {"id": "opt_2026", "name": "2026", "color": "green"},
+        {"id": "opt_2025", "name": "2025", "color": "blue"},
+    ]
+
+
+def test_sync_year_options_warns_when_order_not_saved(tmp_path: Path) -> None:
+    """Notion 没按新顺序保存时，不记状态（下次会重试）并提示手动拖一次。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    year_property = options.layout["properties"]["year"]
+    client.database_properties = {
+        year_property: {
+            "type": "select",
+            "select": {
+                "options": [
+                    {"id": "opt_2025", "name": "2025"},
+                    {"id": "opt_2026", "name": "2026"},
+                ]
+            },
+        }
+    }
+    dataset = _dataset(
+        books=[
+            make_book(book_id="1", last_read_time="2025-03-03 10:00"),
+            make_book(book_id="2", last_read_time="2026-01-02 10:00"),
+        ]
+    )
+    state: dict[str, Any] = {}
+
+    assert sync_year_options(client, dataset, options, state) == []
+    assert "_yearOptions" not in state
 
 
 def test_sync_year_options_skips_when_unchanged(tmp_path: Path) -> None:
