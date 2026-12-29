@@ -9,9 +9,10 @@ from typing import Any
 from notion_client import RequestTimeoutError
 
 from notion_api import Pace
-from notion_layout import image_block, load_layout
+from notion_layout import database_properties, image_block, load_layout
 from notion_publish import (
     PublishOptions,
+    ensure_database_schema,
     load_dataset,
     publish_books,
     publish_bookshelf,
@@ -412,6 +413,44 @@ def test_publish_stats_and_bookshelf_share_one_heatmap_upload(tmp_path: Path) ->
     publish_bookshelf(client, _dataset(), make_stats(), options, state)
 
     assert [item["stage"] for item in client.uploads] == ["create", "send"]
+
+
+def test_ensure_database_schema_adds_missing_and_fixes_types(tmp_path: Path) -> None:
+    """发布前会补缺列 + 修正列类型（否则写属性会报 property does not exist）。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+
+    class FakeSchemaClient:
+        def __init__(self) -> None:
+            wanted = {
+                name: {"type": next(iter(schema.keys()))}
+                for name, schema in database_properties(layout).items()
+            }
+            wanted.pop(names["progressBar"])  # 模拟新列还没建
+            wanted[names["year"]] = {"type": "number"}  # 模拟旧的 number 年份列
+            self.properties = wanted
+            self.patches: list[dict[str, Any]] = []
+            self.databases = types.SimpleNamespace(retrieve=self._retrieve)
+
+        def _retrieve(self, database_id: str) -> dict[str, Any]:
+            return {"id": database_id, "properties": self.properties}
+
+        def request(
+            self, path: str, method: str, body: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            payload = body or {}
+            self.patches.append(payload)
+            # 真实 Notion 会把新列写进 schema 并带上 type 字段
+            for name, schema in (payload.get("properties") or {}).items():
+                self.properties[name] = {"type": next(iter(schema.keys()))}
+            return {}
+
+    client = FakeSchemaClient()
+
+    added, fixed = ensure_database_schema(client, "db_1", layout)
+
+    assert added == [names["progressBar"]]
+    assert fixed == [names["year"]]
 
 
 def test_sync_year_options_writes_years_descending(tmp_path: Path) -> None:

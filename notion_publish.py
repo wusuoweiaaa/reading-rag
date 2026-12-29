@@ -43,6 +43,7 @@ from notion_layout import (
     render_heatmap_png,
     year_select_options,
 )
+from notion_setup import add_missing_properties, fix_property_types
 
 DATA_DIR = Path(os.getenv("WEREAD_DATA_DIR", "./data"))
 LAYOUT_FILE = Path("notion_layout.json")
@@ -411,6 +412,27 @@ def publish_bookshelf(
     return "updated"
 
 
+def ensure_database_schema(
+    client: Any, database_id: str, layout: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """发布前确保数据库列齐、类型对。
+
+    否则 layout 里新增的列（如 进度条）没先建出来，所有页面写入都会报
+    ``<列名> is not a property that exists``。
+
+    Args:
+        client: Notion 客户端。
+        database_id: 目标数据库 id。
+        layout: 布局配置。
+
+    Returns:
+        (新增的列名列表, 修正了类型的列名列表)。
+    """
+    added = add_missing_properties(client, database_id, layout)
+    fixed = fix_property_types(client, database_id, layout)
+    return added, fixed
+
+
 def sync_year_options(
     client: Any, dataset: dict[str, Any], options: PublishOptions, state: dict[str, Any]
 ) -> list[str]:
@@ -507,6 +529,13 @@ def main() -> None:
         limit=args.limit,
     )
     client = None if args.dry_run else make_client(token)
+
+    if client is not None:
+        added, fixed = ensure_database_schema(client, database_id, options.layout)
+        if added:
+            print(f"✅ 已补数据库列: {', '.join(added)}")
+        if fixed:
+            print(f"✅ 已修正列类型: {', '.join(fixed)}")
 
     print("📤 发布书籍页面...")
     counters = publish_books(client, dataset, options, state)
