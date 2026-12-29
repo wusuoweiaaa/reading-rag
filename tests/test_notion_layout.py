@@ -425,7 +425,7 @@ def test_database_properties_declare_bookshelf_columns() -> None:
     assert properties[names["status"]] == {
         "select": {"options": [{"name": "已读"}, {"name": "在读"}, {"name": "想读"}]}
     }
-    assert properties[names["year"]] == {"number": {"format": "number"}}
+    assert properties[names["year"]] == {"select": {"options": []}}
     assert properties[names["readTime"]] == {"rich_text": {}}
 
 
@@ -474,10 +474,23 @@ def test_page_properties_include_bookshelf_columns() -> None:
         ]
     }
     assert properties[names["status"]] == {"select": {"name": "在读"}}
-    assert properties[names["year"]] == {"number": 2023}
+    assert properties[names["year"]] == {"select": {"name": "2023"}}
     assert properties[names["readTime"]]["rich_text"][0]["text"]["content"] == (
         "2 小时 28 分钟"
     )
+
+
+def test_page_properties_leave_status_and_year_empty_when_unknown() -> None:
+    """进度和两个时间都未知时，状态/年份写 None（清空而不是瞎猜）。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+
+    properties = page_properties(
+        make_book(reading_progress=None, last_read_time=None, last_note_time=None), layout
+    )
+
+    assert properties[names["status"]] == {"select": None}
+    assert properties[names["year"]] == {"select": None}
 
 
 def test_page_properties_cover_files_empty_without_cover() -> None:

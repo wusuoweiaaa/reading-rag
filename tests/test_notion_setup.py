@@ -3,13 +3,14 @@
 import types
 from typing import Any
 
-from notion_layout import load_layout
+from notion_layout import database_properties, load_layout
 from notion_setup import (
     add_missing_properties,
     create_bookshelf_page,
     create_database,
     create_stats_page,
     ensure_bookshelf_page,
+    fix_property_types,
 )
 
 
@@ -183,4 +184,54 @@ def test_add_missing_properties_noop_when_columns_exist() -> None:
     added = add_missing_properties(client, "db_1", layout)
 
     assert added == []
+    assert client.patched == []
+
+
+class FakeTypeClient:
+    """假客户端：提供带 type 的库属性，用于验证列类型修正。"""
+
+    def __init__(self, properties: dict[str, dict[str, Any]]) -> None:
+        self.properties = properties
+        self.patched: list[tuple[str, str, dict[str, Any]]] = []
+        self.databases = types.SimpleNamespace(retrieve=self._retrieve)
+
+    def _retrieve(self, database_id: str) -> dict[str, Any]:
+        return {"id": database_id, "properties": self.properties}
+
+    def request(
+        self, path: str, method: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        self.patched.append((path, method, body or {}))
+        return {}
+
+
+def test_fix_property_types_patches_number_year_to_select() -> None:
+    """年份原来是 number（不能分组）时改成 select，其余列不动。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+    properties = {
+        name: {"type": next(iter(schema.keys()))}
+        for name, schema in database_properties(layout).items()
+    }
+    properties[names["year"]] = {"type": "number"}
+    client = FakeTypeClient(properties)
+
+    fixed = fix_property_types(client, "db_1", layout)
+
+    assert fixed == [names["year"]]
+    path, method, body = client.patched[0]
+    assert (path, method) == ("databases/db_1", "PATCH")
+    assert body["properties"][names["year"]] == {"select": {"options": []}}
+
+
+def test_fix_property_types_noop_when_types_match() -> None:
+    """类型都对时不发请求。"""
+    layout = load_layout(None)
+    properties = {
+        name: {"type": next(iter(schema.keys()))}
+        for name, schema in database_properties(layout).items()
+    }
+    client = FakeTypeClient(properties)
+
+    assert fix_property_types(client, "db_1", layout) == []
     assert client.patched == []

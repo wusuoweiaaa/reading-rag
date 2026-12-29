@@ -258,7 +258,7 @@ def book_year(book: dict[str, Any]) -> int | None:
         book: data/books.json 里的一条记录。
 
     Returns:
-        四位数年份；两个时间都没有时返回 None。
+        四位数年份（写进 Notion 时会转成 select 选项名）；两个时间都没有时返回 None。
     """
     for key in ("lastReadTime", "lastNoteTime"):
         text = book.get(key)
@@ -305,7 +305,8 @@ def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
         names["status"]: {
             "select": {"options": [{"name": name} for name in STATUS_OPTIONS]}
         },
-        names["year"]: {"number": {"format": "number"}},
+        # 年份用 select 而不是 number：Notion 只允许 select/文本/日期等类型做分组
+        names["year"]: {"select": {"options": []}},
         names["readTime"]: {"rich_text": {}},
         names["progress"]: {"number": {"format": "number"}},
         names["highlightCount"]: {"number": {"format": "number"}},
@@ -332,6 +333,7 @@ def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, A
     names = layout["properties"]
     category_names = list(dict.fromkeys(book.get("categories") or []))
     status = book_status(book)
+    year = book_year(book)
     cover_url = book.get("cover") or ""
     cover_files: list[dict[str, Any]] = []
     if cover_url:
@@ -346,7 +348,7 @@ def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, A
         },
         names["cover"]: {"files": cover_files},
         names["status"]: {"select": {"name": status} if status else None},
-        names["year"]: {"number": book_year(book)},
+        names["year"]: {"select": {"name": str(year)} if year else None},
         names["readTime"]: {"rich_text": rich_text(read_time_text(book))},
         names["progress"]: {"number": book.get("readingProgress")},
         names["highlightCount"]: {"number": book.get("highlightCount", 0)},

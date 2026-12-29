@@ -114,6 +114,38 @@ def ensure_bookshelf_page(client: Any, ids: dict[str, Any], layout: dict[str, An
     return create_bookshelf_page(client, parent_page_id, layout)
 
 
+def fix_property_types(client: Any, database_id: str, layout: dict[str, Any]) -> list[str]:
+    """把类型不对的列改回 layout 期望的类型（例如 年份 从 number 改成 select）。
+
+    为什么要改：Notion 的分组只支持 select / 多选 / 状态 / 文本 / 日期 等类型，
+    number 列在「分组」菜单里根本不会出现。
+
+    Args:
+        client: Notion 客户端。
+        database_id: 已有数据库 id。
+        layout: 布局配置（属性的目标 schema）。
+
+    Returns:
+        本次修正了类型的属性名列表。
+    """
+    database = client.databases.retrieve(database_id=database_id)
+    existing = database.get("properties") or {}
+    wanted = database_properties(layout)
+    patch: dict[str, Any] = {}
+    fixed: list[str] = []
+    for name, schema in wanted.items():
+        current = existing.get(name) or {}
+        wanted_type = next(iter(schema.keys()))
+        if current.get("type") == wanted_type:
+            continue
+        patch[name] = schema
+        fixed.append(name)
+    if not patch:
+        return []
+    client.request(f"databases/{database_id}", "PATCH", body={"properties": patch})
+    return fixed
+
+
 def add_missing_properties(client: Any, database_id: str, layout: dict[str, Any]) -> list[str]:
     """给已有 database 补齐缺失的属性列（例如新加的「读完」「最近阅读时间」）。
 
@@ -156,6 +188,9 @@ def main() -> None:
             print(f"✅ 已给已有数据库补属性: {', '.join(added)}")
         else:
             print("✅ 数据库属性已是最新，无需处理")
+        fixed = fix_property_types(client, existing["databaseId"], layout)
+        if fixed:
+            print(f"✅ 已修正列类型: {', '.join(fixed)}")
         bookshelf_page_id = ensure_bookshelf_page(client, existing, layout)
         if bookshelf_page_id and not existing.get("bookshelfPageId"):
             existing["bookshelfPageId"] = bookshelf_page_id
