@@ -556,7 +556,30 @@ def test_year_select_options_are_descending() -> None:
         {"name": "2026 · 1 本"},
         {"name": "2025 · 2 本"},
         {"name": "2024 · 1 本"},
+        {"name": "其他年份 · 1 本"},
     ]
+
+
+def test_year_name_map_marks_books_without_year_as_other() -> None:
+    """没有年份的书映射到「其他年份 · N 本」，避免 Notion 显示成空分组。"""
+    books = [
+        make_book(book_id="1", last_read_time="2025-03-03 10:00"),
+        make_book(book_id="2", last_read_time=None, last_note_time=None),
+    ]
+
+    assert year_name_map(books) == {2025: "2025 · 1 本", None: "其他年份 · 1 本"}
+
+
+def test_page_properties_uses_other_year_option_for_unknown_year() -> None:
+    """无年份的书写入「其他年份 · N 本」而不是空值。"""
+    layout = load_layout(None)
+    book = make_book(last_read_time=None, last_note_time=None)
+
+    properties = page_properties(book, layout, {None: "其他年份 · 1 本"})
+
+    assert properties[layout["properties"]["year"]] == {
+        "select": {"name": "其他年份 · 1 本"}
+    }
 
 
 def test_year_name_map_matches_select_options() -> None:

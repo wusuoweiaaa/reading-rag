@@ -27,6 +27,10 @@ STATUS_WANT = "想读"
 STATUS_OPTIONS = (STATUS_DONE, STATUS_READING, STATUS_WANT)
 
 # 进度条字符（12 格）：━ 已读（绿） + ─ 未读（灰），细横线比方块字符更接近真实进度条
+# 没有最近阅读/笔记时间的书归到这个选项（Notion 默认会把空值显示成「无年份」）
+YEAR_OTHER = "其他年份"
+
+
 PROGRESS_BAR_WIDTH = 12
 PROGRESS_BAR_FILLED = "━"
 PROGRESS_BAR_EMPTY = "─"
@@ -361,8 +365,10 @@ def year_option_name(year: int, count: int) -> str:
     return f"{year} · {count} 本"
 
 
-def year_name_map(books: list[dict[str, Any]]) -> dict[int, str]:
+def year_name_map(books: list[dict[str, Any]]) -> dict[int | None, str]:
     """{年份: 选项名}，供 page_properties 写 select 值用（与选项名必须一致）。
+
+    没有年份的书用 None 作 key，对应「其他年份 · N 本」选项。
 
     Args:
         books: data/books.json 的内容。
@@ -371,27 +377,45 @@ def year_name_map(books: list[dict[str, Any]]) -> dict[int, str]:
         年份 → 选项名。
     """
     counts = year_counts(books)
-    return {year: year_option_name(year, counts[year]) for year in counts}
+    other_count = sum(1 for book in books if not book_year(book))
+    mapping: dict[int | None, str] = {
+        year: year_option_name(year, counts[year]) for year in counts
+    }
+    if other_count:
+        mapping[None] = year_other_option_name(other_count)
+    return mapping
+
+
+def year_other_option_name(count: int) -> str:
+    """没有年份的书对应的选项名：``其他年份 · 35 本``。
+
+    Args:
+        count: 没有年份的书本数。
+
+    Returns:
+        选项名。
+    """
+    return f"{YEAR_OTHER} · {count} 本"
 
 
 def year_select_options(books: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """年份 select 的选项列表：按年份倒序且名称带数量。
-
-    Notion 的分组顺序跟 select 选项顺序一致，所以新的年份排在前面，
-    分组就自动是 2026 → 2025 → 2024…，不用手动拖；分组标题只能显示
-    选项名，所以把数量写进名字里。
+    """年份 select 的选项列表：年份倒序 + 名称带数量，最后是「其他年份」。
 
     Args:
         books: data/books.json 的内容。
 
     Returns:
-        选项列表，如 ``[{"name": "2026 · 87 本"}]``。
+        选项列表，如 ``[{"name": "2026 · 87 本"}, ..., {"name": "其他年份 · 35 本"}]``。
     """
     counts = year_counts(books)
-    return [
+    options = [
         {"name": year_option_name(year, counts[year])}
         for year in sorted(counts, reverse=True)
     ]
+    other_count = sum(1 for book in books if not book_year(book))
+    if other_count:
+        options.append({"name": year_other_option_name(other_count)})
+    return options
 
 
 def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
@@ -429,7 +453,7 @@ def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
 def page_properties(
     book: dict[str, Any],
     layout: dict[str, Any],
-    year_names: dict[int, str] | None = None,
+    year_names: dict[int | None, str] | None = None,
 ) -> dict[str, Any]:
     """把一本 book 转成 Notion page properties。
 
@@ -439,7 +463,7 @@ def page_properties(
     Args:
         book: data/books.json 里的一条记录。
         layout: 布局配置。
-        year_names: {年份: 选项名}；传了就用它写 年份 的 select 值（与选项名一致）。
+        year_names: {年份: 选项名}（无年份的 key 为 None）；传了就用它写 年份 的 select 值。
 
     Returns:
         Notion page properties。
@@ -448,9 +472,10 @@ def page_properties(
     category_names = list(dict.fromkeys(book.get("categories") or []))
     status = book_status(book)
     year = book_year(book)
-    year_text = None
-    if year:
-        year_text = (year_names or {}).get(year) or str(year)
+    if year_names is not None:
+        year_text = year_names.get(year)
+    else:
+        year_text = str(year) if year else None
     cover_url = book.get("cover") or ""
     cover_files: list[dict[str, Any]] = []
     if cover_url:

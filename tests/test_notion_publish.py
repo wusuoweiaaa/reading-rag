@@ -562,15 +562,30 @@ def test_sync_year_options_skips_when_unchanged(tmp_path: Path) -> None:
     assert client.requests == []
 
 
-def test_sync_year_options_skips_without_years(tmp_path: Path) -> None:
-    """没有任何年份时不发请求。"""
+def test_sync_year_options_adds_other_year_option(tmp_path: Path) -> None:
+    """没有年份的书归到「其他年份 · N 本」选项（Notion 就不会显示空分组）。"""
     client = FakeClient()
     options = _options(tmp_path)
+    year_property = options.layout["properties"]["year"]
     dataset = _dataset(
         books=[make_book(book_id="1", last_read_time=None, last_note_time=None)]
     )
 
-    assert sync_year_options(client, dataset, options, {}) == []
+    names = sync_year_options(client, dataset, options, {})
+
+    assert names == ["其他年份 · 1 本"]
+    _, _, body = client.requests[0]
+    assert body["properties"][year_property] == {
+        "select": {"options": [{"name": "其他年份 · 1 本"}]}
+    }
+
+
+def test_sync_year_options_skips_when_dataset_empty(tmp_path: Path) -> None:
+    """数据集里没有任何书时不发请求。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+
+    assert sync_year_options(client, _dataset(books=[]), options, {}) == []
     assert client.requests == []
 
 
