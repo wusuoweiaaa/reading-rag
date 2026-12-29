@@ -340,6 +340,21 @@ def build_shelf_book(
     )
 
 
+def apply_finish_progress(book: Book) -> None:
+    """读完的书把进度当成 100%（原地修改）。
+
+    微信读书对读完的书 readingProgress 往往只给到 99，直接用就会出现
+    「读完但进度 99%」的矛盾。
+
+    Args:
+        book: 待修正的 Book。
+    """
+    if book.finishReading != 1:
+        return
+    if book.readingProgress is None or book.readingProgress < 100:
+        book.readingProgress = 100
+
+
 def apply_readinfo(book: Book, info: dict[str, Any] | None) -> None:
     """把单本阅读时长信息补到 Book 上（原地修改）。
 
@@ -401,6 +416,7 @@ def build_books(
         notebook_ids.add(book_id)
         notebook_book = build_book(asset, shelf_by_id.get(book_id))
         apply_readinfo(notebook_book, readinfo_by_book.get(book_id))
+        apply_finish_progress(notebook_book)
         books.append(notebook_book)
 
     shelf_only: list[Book] = []
@@ -409,6 +425,7 @@ def build_books(
             continue
         shelf_only_book = build_shelf_book(shelf_book, progress_by_book.get(book_id))
         apply_readinfo(shelf_only_book, readinfo_by_book.get(book_id))
+        apply_finish_progress(shelf_only_book)
         shelf_only.append(shelf_only_book)
     shelf_only.sort(key=lambda book: book.readUpdateTime or 0, reverse=True)
     books.extend(shelf_only)

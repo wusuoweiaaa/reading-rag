@@ -26,10 +26,10 @@ STATUS_READING = "在读"
 STATUS_WANT = "想读"
 STATUS_OPTIONS = (STATUS_DONE, STATUS_READING, STATUS_WANT)
 
-# 进度条字符（10 格）
-PROGRESS_BAR_WIDTH = 10
-PROGRESS_BAR_FILLED = "█"
-PROGRESS_BAR_EMPTY = "░"
+# 进度条字符（12 格）：━ 已读（绿） + ─ 未读（灰），细横线比方块字符更接近真实进度条
+PROGRESS_BAR_WIDTH = 12
+PROGRESS_BAR_FILLED = "━"
+PROGRESS_BAR_EMPTY = "─"
 
 # 热力图配色：GitHub 绿，等级 0-4（无阅读 / <15 分钟 / <30 分钟 / <60 分钟 / >=60 分钟）
 HEATMAP_COLORS: list[tuple[int, int, int]] = [
@@ -293,10 +293,10 @@ def read_time_text(book: dict[str, Any]) -> str:
 
 
 def progress_bar_rich_text(book: dict[str, Any]) -> list[dict[str, Any]]:
-    """用 10 格字符拼进度条：已读绿色、未读灰色，末尾带百分比。
+    """拼进度条：百分数在前，后面是已读绿色、未读灰色的横线。
 
     Notion 的 number 字段没法显示成条，所以卡片上靠 rich_text 模拟（如
-    ``███████░░░ 65%``）。进度未知时返回一段空文本（Notion 不接受空数组）。
+    ``65% ━━━━━━━━────``）。进度未知时返回一段空文本（Notion 不接受空数组）。
 
     Args:
         book: data/books.json 里的一条记录。
@@ -310,7 +310,7 @@ def progress_bar_rich_text(book: dict[str, Any]) -> list[dict[str, Any]]:
     clamped = max(0, min(100, int(progress)))
     # 用 +0.5 而不是 round()：round(6.5) 在 Python 里会变 6，进度条会少一格
     filled = min(PROGRESS_BAR_WIDTH, int(clamped / 100 * PROGRESS_BAR_WIDTH + 0.5))
-    segments: list[dict[str, Any]] = []
+    segments: list[dict[str, Any]] = [{"type": "text", "text": {"content": f"{clamped}% "}}]
     if filled:
         segments.append(
             {
@@ -327,7 +327,6 @@ def progress_bar_rich_text(book: dict[str, Any]) -> list[dict[str, Any]]:
                 "annotations": {"color": "gray"},
             }
         )
-    segments.append({"type": "text", "text": {"content": f" {clamped}%"}})
     return segments
 
 

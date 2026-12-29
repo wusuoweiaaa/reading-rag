@@ -455,12 +455,13 @@ def test_book_year_prefers_last_read_time_then_note_time() -> None:
 
 
 def test_progress_bar_rich_text_fills_green_and_grays_the_rest() -> None:
-    """65% → 7 格绿 + 3 格灰 + 百分比；文本拼起来是 10 格。"""
+    """65% → 百分数在前 + 8 格绿 + 4 格灰（总宽 12 格）。"""
     segments = progress_bar_rich_text(make_book(reading_progress=65))
 
-    assert [seg["text"]["content"] for seg in segments] == ["███████", "░░░", " 65%"]
-    assert segments[0]["annotations"] == {"color": "green"}
-    assert segments[1]["annotations"] == {"color": "gray"}
+    assert [seg["text"]["content"] for seg in segments] == ["65% ", "━━━━━━━━", "────"]
+    assert segments[1]["annotations"] == {"color": "green"}
+    assert segments[2]["annotations"] == {"color": "gray"}
+    assert segments[0].get("annotations") is None
 
 
 def test_progress_bar_rich_text_handles_zero_and_full() -> None:
@@ -469,8 +470,8 @@ def test_progress_bar_rich_text_handles_zero_and_full() -> None:
     full_segments = progress_bar_rich_text(make_book(reading_progress=100))
     unknown_segments = progress_bar_rich_text(make_book(reading_progress=None))
 
-    assert [seg["text"]["content"] for seg in zero_segments] == ["░" * 10, " 0%"]
-    assert [seg["text"]["content"] for seg in full_segments] == ["█" * 10, " 100%"]
+    assert [seg["text"]["content"] for seg in zero_segments] == ["0% ", "─" * 12]
+    assert [seg["text"]["content"] for seg in full_segments] == ["100% ", "━" * 12]
     assert unknown_segments == rich_text("")
 
 
@@ -502,7 +503,7 @@ def test_page_properties_include_bookshelf_columns() -> None:
     bar_text = "".join(
         seg["text"]["content"] for seg in properties[names["progressBar"]]["rich_text"]
     )
-    assert bar_text == "█████░░░░░ 50%"
+    assert bar_text == "50% ━━━━━━──────"
     assert properties[names["readTime"]]["rich_text"][0]["text"]["content"] == (
         "2 小时 28 分钟"
     )

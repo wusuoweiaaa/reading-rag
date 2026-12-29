@@ -384,6 +384,36 @@ def test_build_books_applies_readinfo_to_shelf_only_books() -> None:
     assert book.lastReadTime is not None
 
 
+def test_build_books_rounds_finished_book_progress_to_100() -> None:
+    """读完的书（finishReading=1）即使微信读书只给 99%，也按 100% 算。"""
+    shelf_raw = {"books": [make_shelf_book(book_id="2002", finish_reading=1)]}
+    readinfo_raw = {"books": {"2002": make_readinfo(reading_progress=99)}}
+
+    books = norm.build_books([], shelf_raw, readinfo_raw)
+
+    assert books[0].finishReading == 1
+    assert books[0].readingProgress == 100
+
+
+def test_build_books_marks_finished_book_100_even_without_any_progress() -> None:
+    """读完但接口没给进度的书也按 100%，避免显示成未知/0%。"""
+    shelf_raw = {"books": [make_shelf_book(book_id="2002", finish_reading=1)]}
+
+    books = norm.build_books([], shelf_raw, None)
+
+    assert books[0].readingProgress == 100
+
+
+def test_build_books_keeps_unfinished_progress_untouched() -> None:
+    """没读完的书进度不变。"""
+    shelf_raw = {"books": [make_shelf_book(book_id="2002", finish_reading=0)]}
+    readinfo_raw = {"books": {"2002": make_readinfo(reading_progress=99)}}
+
+    books = norm.build_books([], shelf_raw, readinfo_raw)
+
+    assert books[0].readingProgress == 99
+
+
 def test_build_books_treats_missing_readinfo_progress_as_zero_for_shelf() -> None:
     """书架里的书 readinfo 没给进度 → 视为从未打开（0%，状态变「想读」）。"""
     shelf_raw = {"books": [make_shelf_book(book_id="2002", read_update_time=0)]}
