@@ -85,6 +85,52 @@ def append_blocks(
         pace.wait()
 
 
+def append_blocks_returning_ids(
+    client: Client, block_id: str, blocks: list[dict[str, Any]], pace: Pace
+) -> list[str]:
+    """追加 blocks 并返回新建 block 的 id（供之后原地更新，不删页面其它内容）。
+
+    Args:
+        client: Notion 客户端。
+        block_id: page 或 block id。
+        blocks: 要追加的 block 列表。
+        pace: 请求节奏。
+
+    Returns:
+        新建 block 的 id 列表（按传入顺序）。
+    """
+    created_ids: list[str] = []
+    for start in range(0, len(blocks), BLOCK_BATCH_SIZE):
+        batch = blocks[start : start + BLOCK_BATCH_SIZE]
+        response = client.blocks.children.append(block_id=block_id, children=batch)
+        for result in response.get("results") or []:
+            created_ids.append(str(result.get("id") or ""))
+        pace.wait()
+    return [created_id for created_id in created_ids if created_id]
+
+
+def update_blocks(
+    client: Client,
+    block_ids: list[str],
+    blocks: list[dict[str, Any]],
+    pace: Pace,
+) -> None:
+    """按位置原地更新一堆 block 的内容（保留它们在页面里的顺序）。
+
+    调用方必须保证 block_ids 与 blocks 一一对应（数量相同、顺序一致）。
+
+    Args:
+        client: Notion 客户端。
+        block_ids: 已有 block 的 id 列表。
+        blocks: 新的 block 内容（与 block_ids 等长）。
+        pace: 请求节奏。
+    """
+    for block_id, block in zip(block_ids, blocks, strict=True):
+        block_type = block["type"]
+        client.blocks.update(block_id=block_id, **{block_type: block[block_type]})
+        pace.wait()
+
+
 def replace_children(
     client: Client, page_id: str, blocks: list[dict[str, Any]], pace: Pace
 ) -> None:

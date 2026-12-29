@@ -10,10 +10,15 @@ import pytest
 from PIL import Image
 
 from notion_layout import (
+    BOOKSHELF_HINT,
     DEFAULT_LAYOUT,
     HEATMAP_COLORS,
     NO_CHAPTER,
+    book_status,
+    book_year,
+    bookshelf_summary_text,
     build_book_blocks,
+    build_bookshelf_blocks,
     build_stats_blocks,
     bytes_hash,
     content_hash,
@@ -27,6 +32,7 @@ from notion_layout import (
     load_layout,
     page_cover,
     page_properties,
+    read_time_text,
     render_heatmap_png,
     rich_text,
     year_grid,
@@ -407,3 +413,103 @@ def test_content_hash_changes_with_content() -> None:
     """内容变化时 hash 也会变。"""
     assert content_hash({"a": 1}) != content_hash({"a": 2})
     assert bytes_hash(b"a") != bytes_hash(b"b")
+
+
+def test_database_properties_declare_bookshelf_columns() -> None:
+    """状态/年份/阅读时长/封面 四列的类型和选项。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+    properties = database_properties(layout)
+
+    assert properties[names["cover"]] == {"files": {}}
+    assert properties[names["status"]] == {
+        "select": {"options": [{"name": "已读"}, {"name": "在读"}, {"name": "想读"}]}
+    }
+    assert properties[names["year"]] == {"number": {"format": "number"}}
+    assert properties[names["readTime"]] == {"rich_text": {}}
+
+
+def test_book_status_infers_done_reading_want_and_unknown() -> None:
+    """状态推断：读完=已读，有进度=在读，在书架且进度 0=想读，进度未知留空。"""
+    assert book_status(make_book(finish_reading=1, reading_progress=100)) == "已读"
+    assert book_status(make_book(finish_reading=0, reading_progress=8)) == "在读"
+    assert book_status(make_book(finish_reading=0, reading_progress=0)) == "想读"
+    assert book_status(make_book(finish_reading=0, reading_progress=None)) is None
+    assert book_status(make_book(finish_reading=0, reading_progress=0, in_shelf=False)) is None
+
+
+def test_book_year_prefers_last_read_time_then_note_time() -> None:
+    """年份优先取最近阅读时间，没有就回退最近笔记时间，都没有则为空。"""
+    assert (
+        book_year(
+            make_book(last_read_time="2025-03-02 10:00", last_note_time="2023-01-01 00:00")
+        )
+        == 2025
+    )
+    assert book_year(make_book(last_read_time=None, last_note_time="2023-11-15 06:13")) == 2023
+    assert book_year(make_book(last_read_time=None, last_note_time=None)) is None
+
+
+def test_read_time_text_formats_seconds_and_skips_missing() -> None:
+    """单本时长格式化；没有数据或 0 秒时留空，不显示「0 分钟」干扰阅读。"""
+    assert read_time_text(make_book(read_seconds=8901)) == "2 小时 28 分钟"
+    assert read_time_text(make_book(read_seconds=0)) == ""
+    assert read_time_text(make_book(read_seconds=None)) == ""
+
+
+def test_page_properties_include_bookshelf_columns() -> None:
+    """页面属性包含 封面(files)/状态/年份/阅读时长。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+
+    properties = page_properties(make_book(read_seconds=8901), layout)
+
+    assert properties[names["cover"]] == {
+        "files": [
+            {
+                "type": "external",
+                "name": "封面",
+                "external": {"url": "https://example.com/cover.jpg"},
+            }
+        ]
+    }
+    assert properties[names["status"]] == {"select": {"name": "在读"}}
+    assert properties[names["year"]] == {"number": 2023}
+    assert properties[names["readTime"]]["rich_text"][0]["text"]["content"] == (
+        "2 小时 28 分钟"
+    )
+
+
+def test_page_properties_cover_files_empty_without_cover() -> None:
+    """没有封面 URL 时 files 属性写空列表。"""
+    layout = load_layout(None)
+    properties = page_properties(make_book(cover=""), layout)
+    assert properties[layout["properties"]["cover"]] == {"files": []}
+
+
+def test_bookshelf_summary_text_counts_books() -> None:
+    """概览行：累计时长 ｜ 书架 ｜ 读完 ｜ 有笔记。"""
+    books = [
+        make_book(book_id="1", finish_reading=1),  # 在书架、已读完
+        make_book(book_id="2", finish_reading=0, has_notes=False, in_shelf=True),
+        make_book(book_id="3", has_notes=True, in_shelf=False),
+    ]
+
+    text = bookshelf_summary_text(make_stats(), books)
+
+    assert text == "累计阅读 2 小时 ｜ 书架 2 本 ｜ 读完 1 本 ｜ 有笔记 2 本"
+
+
+def test_build_bookshelf_blocks_order_and_hint() -> None:
+    """书架页固定 4 个 block：热力图 → 概览 → 「书架」标题 → linked view 提示。"""
+    blocks = build_bookshelf_blocks(make_stats(), [make_book()], "upload_9")
+
+    assert [block["type"] for block in blocks] == [
+        "image",
+        "paragraph",
+        "heading_2",
+        "paragraph",
+    ]
+    assert blocks[0] == image_block("upload_9")
+    assert _block_text(blocks[2]) == "书架"
+    assert _block_text(blocks[3]) == BOOKSHELF_HINT

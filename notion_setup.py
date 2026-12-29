@@ -42,6 +42,26 @@ def create_database(client: Any, parent_page_id: str, layout: dict[str, Any]) ->
     return response["id"]
 
 
+def create_child_page(client: Any, parent_page_id: str, title: str) -> str:
+    """在 parent page 下创建一个只有标题的空页面。
+
+    Args:
+        client: Notion 客户端。
+        parent_page_id: 父页面 id。
+        title: 页面标题。
+
+    Returns:
+        新建页面的 id。
+    """
+    response = client.pages.create(
+        parent={"type": "page_id", "page_id": parent_page_id},
+        properties={
+            "title": {"title": [{"type": "text", "text": {"content": title}}]}
+        },
+    )
+    return response["id"]
+
+
 def create_stats_page(client: Any, parent_page_id: str, layout: dict[str, Any]) -> str:
     """在 parent page 下创建空白「阅读统计」页面。
 
@@ -53,17 +73,45 @@ def create_stats_page(client: Any, parent_page_id: str, layout: dict[str, Any]) 
     Returns:
         新建页面的 id。
     """
-    response = client.pages.create(
-        parent={"type": "page_id", "page_id": parent_page_id},
-        properties={
-            "title": {
-                "title": [
-                    {"type": "text", "text": {"content": layout["statsPageTitle"]}}
-                ]
-            }
-        },
-    )
-    return response["id"]
+    return create_child_page(client, parent_page_id, layout["statsPageTitle"])
+
+
+def create_bookshelf_page(client: Any, parent_page_id: str, layout: dict[str, Any]) -> str:
+    """在 parent page 下创建空白「书架」页面（正文由 notion_publish 填）。
+
+    Args:
+        client: Notion 客户端。
+        parent_page_id: 父页面 id。
+        layout: 布局配置（提供 bookshelfPageTitle）。
+
+    Returns:
+        新建页面的 id。
+    """
+    return create_child_page(client, parent_page_id, layout["bookshelfPageTitle"])
+
+
+def ensure_bookshelf_page(client: Any, ids: dict[str, Any], layout: dict[str, Any]) -> str:
+    """确保 notion_ids.json 里有 bookshelfPageId；没有就建一个「书架」页。
+
+    父页面从已有 database 的 parent 取，老用户不用重新设 NOTION_PARENT_PAGE_ID。
+
+    Args:
+        client: Notion 客户端。
+        ids: notion_ids.json 内容（需含 databaseId）。
+        layout: 布局配置。
+
+    Returns:
+        书架页 id；无法创建时返回空字符串。
+    """
+    existing = str(ids.get("bookshelfPageId") or "")
+    if existing:
+        return existing
+    database = client.databases.retrieve(database_id=str(ids.get("databaseId") or ""))
+    parent_page_id = str((database.get("parent") or {}).get("page_id") or "")
+    if not parent_page_id:
+        print("⚠️  数据库的 parent 不是页面，无法自动建书架页，请在 Notion 手动新建")
+        return ""
+    return create_bookshelf_page(client, parent_page_id, layout)
 
 
 def add_missing_properties(client: Any, database_id: str, layout: dict[str, Any]) -> list[str]:
@@ -108,6 +156,11 @@ def main() -> None:
             print(f"✅ 已给已有数据库补属性: {', '.join(added)}")
         else:
             print("✅ 数据库属性已是最新，无需处理")
+        bookshelf_page_id = ensure_bookshelf_page(client, existing, layout)
+        if bookshelf_page_id and not existing.get("bookshelfPageId"):
+            existing["bookshelfPageId"] = bookshelf_page_id
+            write_json_atomic(IDS_FILE, existing, indent=2)
+            print(f"✅ 书架页: {bookshelf_page_id}（已写入 {IDS_FILE}）")
         return
 
     parent_page_id = os.getenv("NOTION_PARENT_PAGE_ID")
@@ -118,11 +171,19 @@ def main() -> None:
 
     database_id = create_database(client, parent_page_id, layout)
     stats_page_id = create_stats_page(client, parent_page_id, layout)
+    bookshelf_page_id = create_bookshelf_page(client, parent_page_id, layout)
     write_json_atomic(
-        IDS_FILE, {"databaseId": database_id, "statsPageId": stats_page_id}, indent=2
+        IDS_FILE,
+        {
+            "databaseId": database_id,
+            "statsPageId": stats_page_id,
+            "bookshelfPageId": bookshelf_page_id,
+        },
+        indent=2,
     )
     print(f"✅ 书籍数据库: {database_id}")
     print(f"✅ 阅读统计页: {stats_page_id}")
+    print(f"✅ 书架页: {bookshelf_page_id}")
     print(f"   ids 已保存到 {IDS_FILE}；运行 uv run python notion_publish.py 发布")
 
 

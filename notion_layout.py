@@ -20,6 +20,12 @@ RICH_TEXT_LIMIT = 2000
 CST = timezone(timedelta(hours=8))
 NO_CHAPTER = "no-chapter"
 
+# 书架卡片用的状态标签（select 选项）
+STATUS_DONE = "已读"
+STATUS_READING = "在读"
+STATUS_WANT = "想读"
+STATUS_OPTIONS = (STATUS_DONE, STATUS_READING, STATUS_WANT)
+
 # 热力图配色：GitHub 绿，等级 0-4（无阅读 / <15 分钟 / <30 分钟 / <60 分钟 / >=60 分钟）
 HEATMAP_COLORS: list[tuple[int, int, int]] = [
     (235, 237, 240),
@@ -40,10 +46,15 @@ MONTH_LABELS = (
 DEFAULT_LAYOUT: dict[str, Any] = {
     "databaseTitle": "微信读书笔记",
     "statsPageTitle": "阅读统计",
+    "bookshelfPageTitle": "书架",
     "properties": {
         "title": "书名",
         "author": "作者",
         "categories": "分类",
+        "cover": "封面",
+        "status": "状态",
+        "year": "年份",
+        "readTime": "阅读时长",
         "progress": "阅读进度",
         "highlightCount": "划线数",
         "thoughtCount": "想法数",
@@ -55,6 +66,12 @@ DEFAULT_LAYOUT: dict[str, Any] = {
     "showTimestamps": False,
     "chapterChunkSize": 90,
 }
+
+# 书架页提示：linked view 只能手动插（Notion API 不能建视图）
+BOOKSHELF_HINT = (
+    "在下面插入 linked view：输入 /linked view of database → 选「微信读书笔记」→ "
+    "Gallery、卡片预览选「页面封面」、分组选「年份」（降序）。插完可删掉这行。"
+)
 
 
 def load_layout(path: Path | None = None) -> dict[str, Any]:
@@ -210,6 +227,65 @@ def format_duration(seconds: float | None) -> str:
     return "不足 1 分钟"
 
 
+def book_status(book: dict[str, Any]) -> str | None:
+    """按读完状态和阅读进度推断书架卡片用的状态标签。
+
+    已读完 → 已读；进度 > 0 → 在读；在书架但进度为 0 → 想读；
+    进度未知（None）时留空，不猜。
+
+    Args:
+        book: data/books.json 里的一条记录。
+
+    Returns:
+        状态字符串；无法判断时返回 None。
+    """
+    if book.get("finishReading") == 1:
+        return STATUS_DONE
+    progress = book.get("readingProgress")
+    if progress is None:
+        return None
+    if progress > 0:
+        return STATUS_READING
+    if book.get("inShelf"):
+        return STATUS_WANT
+    return None
+
+
+def book_year(book: dict[str, Any]) -> int | None:
+    """取分组用的年份：优先最近阅读时间，其次最近笔记时间。
+
+    Args:
+        book: data/books.json 里的一条记录。
+
+    Returns:
+        四位数年份；两个时间都没有时返回 None。
+    """
+    for key in ("lastReadTime", "lastNoteTime"):
+        text = book.get(key)
+        if not text:
+            continue
+        try:
+            return int(text[:4])
+        except ValueError:
+            continue
+    return None
+
+
+def read_time_text(book: dict[str, Any]) -> str:
+    """把单本阅读秒数格式化成卡片文本（没读过或无数据时留空）。
+
+    Args:
+        book: data/books.json 里的一条记录。
+
+    Returns:
+        例如「2 小时 28 分钟」；无时长时返回空字符串。
+    """
+    seconds = book.get("readSeconds")
+    if not seconds:
+        return ""
+    return format_duration(seconds)
+
+
 def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
     """生成 Notion Database 的属性 schema（notion_setup 建库用）。
 
@@ -224,6 +300,13 @@ def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
         names["title"]: {"title": {}},
         names["author"]: {"rich_text": {}},
         names["categories"]: {"multi_select": {"options": []}},
+        # files 属性：Table 视图里当缩略图列用（页面封面只管 Gallery 卡片）
+        names["cover"]: {"files": {}},
+        names["status"]: {
+            "select": {"options": [{"name": name} for name in STATUS_OPTIONS]}
+        },
+        names["year"]: {"number": {"format": "number"}},
+        names["readTime"]: {"rich_text": {}},
         names["progress"]: {"number": {"format": "number"}},
         names["highlightCount"]: {"number": {"format": "number"}},
         names["thoughtCount"]: {"number": {"format": "number"}},
@@ -248,12 +331,23 @@ def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, A
     """
     names = layout["properties"]
     category_names = list(dict.fromkeys(book.get("categories") or []))
+    status = book_status(book)
+    cover_url = book.get("cover") or ""
+    cover_files: list[dict[str, Any]] = []
+    if cover_url:
+        cover_files = [
+            {"type": "external", "name": "封面", "external": {"url": cover_url}}
+        ]
     properties: dict[str, Any] = {
         names["title"]: {"title": rich_text(book.get("title") or "未知书名")},
         names["author"]: {"rich_text": rich_text(book.get("author") or "")},
         names["categories"]: {
             "multi_select": [{"name": name} for name in category_names]
         },
+        names["cover"]: {"files": cover_files},
+        names["status"]: {"select": {"name": status} if status else None},
+        names["year"]: {"number": book_year(book)},
+        names["readTime"]: {"rich_text": rich_text(read_time_text(book))},
         names["progress"]: {"number": book.get("readingProgress")},
         names["highlightCount"]: {"number": book.get("highlightCount", 0)},
         names["thoughtCount"]: {"number": book.get("thoughtCount", 0)},
@@ -587,6 +681,54 @@ def build_stats_blocks(
     else:
         blocks.append(_text_block("paragraph", "（热力图未生成）"))
     return blocks
+
+
+def bookshelf_summary_text(
+    stats: dict[str, Any] | None, books: list[dict[str, Any]]
+) -> str:
+    """书架页顶部那行概览：累计时长 ｜ 书架本数 ｜ 读完本数 ｜ 有笔记本数。
+
+    Args:
+        stats: data/stats.json 内容（可缺）。
+        books: data/books.json 的内容。
+
+    Returns:
+        一行概览文本。
+    """
+    overall = (stats or {}).get("overall") or {}
+    shelf_total = sum(1 for book in books if book.get("inShelf"))
+    finished = sum(1 for book in books if book.get("finishReading") == 1)
+    with_notes = sum(1 for book in books if book.get("hasNotes"))
+    return (
+        f"累计阅读 {format_duration(overall.get('totalReadTime'))} ｜ "
+        f"书架 {shelf_total} 本 ｜ 读完 {finished} 本 ｜ 有笔记 {with_notes} 本"
+    )
+
+
+def build_bookshelf_blocks(
+    stats: dict[str, Any] | None,
+    books: list[dict[str, Any]],
+    heatmap_upload_id: str,
+) -> list[dict[str, Any]]:
+    """书架页正文：热力图 + 概览 + 「书架」标题 + 插入 linked view 的提示。
+
+    固定 4 个 block（不拆不合并），发布时可以按位置原地更新，从而不影响
+    用户手动插在下面的 linked view 和顺序。
+
+    Args:
+        stats: data/stats.json 内容（可缺）。
+        books: data/books.json 的内容。
+        heatmap_upload_id: 已上传的热力图 file upload id。
+
+    Returns:
+        Notion block 列表（固定 4 个）。
+    """
+    return [
+        image_block(heatmap_upload_id),
+        _text_block("paragraph", bookshelf_summary_text(stats, books)),
+        _text_block("heading_2", "书架"),
+        _text_block("paragraph", BOOKSHELF_HINT),
+    ]
 
 
 def heatmap_level(seconds: int) -> int:

@@ -4,16 +4,30 @@ import types
 from typing import Any
 
 from notion_layout import load_layout
-from notion_setup import add_missing_properties, create_database, create_stats_page
+from notion_setup import (
+    add_missing_properties,
+    create_bookshelf_page,
+    create_database,
+    create_stats_page,
+    ensure_bookshelf_page,
+)
 
 
 class FakeSetupClient:
     """记录调用的假 Notion 客户端。"""
 
-    def __init__(self) -> None:
+    def __init__(self, database_parent: dict[str, Any] | None = None) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.requests: list[tuple[str, str, dict[str, Any]]] = []
+        self.database_parent = database_parent or {
+            "type": "page_id",
+            "page_id": "parent_from_db",
+        }
         self.pages = types.SimpleNamespace(create=self._create_page)
+        self.databases = types.SimpleNamespace(retrieve=self._retrieve_database)
+
+    def _retrieve_database(self, database_id: str) -> dict[str, Any]:
+        return {"id": database_id, "parent": self.database_parent}
 
     def request(
         self, path: str, method: str, body: dict[str, Any] | None = None
@@ -57,6 +71,56 @@ def test_create_stats_page_uses_layout_title() -> None:
     )
 
 
+def test_create_bookshelf_page_uses_layout_title() -> None:
+    """书架页使用 layout 里的 bookshelfPageTitle。"""
+    client = FakeSetupClient()
+    layout = load_layout(None)
+
+    page_id = create_bookshelf_page(client, "parent_1", layout)
+
+    assert page_id == "page_new"
+    _, kwargs = client.calls[0]
+    assert (
+        kwargs["properties"]["title"]["title"][0]["text"]["content"]
+        == layout["bookshelfPageTitle"]
+    )
+
+
+def test_ensure_bookshelf_page_returns_existing_id() -> None:
+    """notion_ids.json 已有 bookshelfPageId 时不再新建页面。"""
+    client = FakeSetupClient()
+
+    page_id = ensure_bookshelf_page(
+        client, {"databaseId": "db_1", "bookshelfPageId": "shelf_1"}, load_layout(None)
+    )
+
+    assert page_id == "shelf_1"
+    assert client.calls == []
+
+
+def test_ensure_bookshelf_page_creates_page_under_database_parent() -> None:
+    """没有 bookshelfPageId 时，在现有数据库的父页下建一个书架页（无需重设 parent id）。"""
+    client = FakeSetupClient()
+
+    page_id = ensure_bookshelf_page(
+        client, {"databaseId": "db_1", "statsPageId": "stats_1"}, load_layout(None)
+    )
+
+    assert page_id == "page_new"
+    _, kwargs = client.calls[0]
+    assert kwargs["parent"] == {"type": "page_id", "page_id": "parent_from_db"}
+
+
+def test_ensure_bookshelf_page_skips_when_parent_is_not_page() -> None:
+    """数据库的 parent 不是页面（例如另一个数据库）时不强建，返回空字符串。"""
+    client = FakeSetupClient(database_parent={"type": "database_id", "database_id": "db_0"})
+
+    page_id = ensure_bookshelf_page(client, {"databaseId": "db_1"}, load_layout(None))
+
+    assert page_id == ""
+    assert client.calls == []
+
+
 class FakeDatabaseClient:
     """假客户端：已有 database 的 retrieve + 原始 PATCH request 记录。"""
 
@@ -95,7 +159,16 @@ def test_add_missing_properties_patches_only_missing_columns() -> None:
 
     added = add_missing_properties(client, "db_1", layout)
 
-    assert sorted(added) == sorted([names["finishReading"], names["lastReadTime"]])
+    assert sorted(added) == sorted(
+        [
+            names["finishReading"],
+            names["lastReadTime"],
+            names["cover"],
+            names["status"],
+            names["year"],
+            names["readTime"],
+        ]
+    )
     path, method, body = client.patched[0]
     assert path == "databases/db_1"
     assert method == "PATCH"

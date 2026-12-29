@@ -21,15 +21,19 @@ from notion_client import APIResponseError, RequestTimeoutError, UnknownHTTPResp
 from jsonio import read_json, write_json_atomic
 from notion_api import (
     Pace,
+    append_blocks_returning_ids,
     create_page_with_blocks,
+    list_children,
     load_env,
     make_client,
     replace_children,
+    update_blocks,
     upload_png,
 )
 from notion_layout import (
     CST,
     build_book_blocks,
+    build_bookshelf_blocks,
     build_stats_blocks,
     bytes_hash,
     content_hash,
@@ -54,6 +58,7 @@ class PublishOptions:
     layout: dict[str, Any]
     database_id: str = ""
     stats_page_id: str = ""
+    bookshelf_page_id: str = ""
     map_path: Path = MAP_FILE
     dry_run: bool = False
     force: bool = False
@@ -234,6 +239,36 @@ def publish_books(
     return counters
 
 
+def _heatmap_upload(
+    client: Any,
+    png: bytes,
+    heatmap_hash: str,
+    options: PublishOptions,
+    state: dict[str, Any],
+) -> str:
+    """上传热力图；图片内容未变时复用上次的 file upload id。
+
+    统计页和书架页共用同一张图，所以把上传状态存在 state["_heatmap"] 里，
+    避免两个页面各上传一次。
+
+    Args:
+        client: Notion 客户端。
+        png: 热力图 PNG 字节。
+        heatmap_hash: PNG 的 sha256。
+        options: 发布参数。
+        state: data/notion_map.json 内容（原地更新）。
+
+    Returns:
+        file upload id。
+    """
+    cached = state.get("_heatmap") or {}
+    if cached.get("heatmapHash") == heatmap_hash and cached.get("heatmapUploadId"):
+        return str(cached["heatmapUploadId"])
+    upload_id = upload_png(client, png, "reading-heatmap.png", options.pace)
+    state["_heatmap"] = {"heatmapHash": heatmap_hash, "heatmapUploadId": upload_id}
+    return upload_id
+
+
 def publish_stats(
     client: Any,
     dataset: dict[str, Any],
@@ -263,20 +298,15 @@ def publish_stats(
     daily = (stats or {}).get("dailyReadSeconds") or {}
     png = render_heatmap_png(daily, today.year, today)
     heatmap_hash = bytes_hash(png)
-    upload_id = (
-        entry.get("heatmapUploadId") if entry.get("heatmapHash") == heatmap_hash else None
-    )
 
     if options.dry_run:
         blocks = build_stats_blocks(
-            stats, dataset["books"], options.layout, upload_id or "dry-run"
+            stats, dataset["books"], options.layout, "dry-run"
         )
-        heatmap_state = "未变化" if upload_id else "需重新上传"
-        print(f"  [dry-run] 阅读统计页: {len(blocks)} 个 block, 热力图{heatmap_state}")
+        print(f"  [dry-run] 阅读统计页: {len(blocks)} 个 block")
         return "dry-run"
 
-    if not upload_id:
-        upload_id = upload_png(client, png, "reading-heatmap.png", options.pace)
+    upload_id = _heatmap_upload(client, png, heatmap_hash, options, state)
     blocks = build_stats_blocks(stats, dataset["books"], options.layout, upload_id)
     blocks_hash = content_hash(blocks)
     if (
@@ -291,12 +321,92 @@ def publish_stats(
     state["_stats"] = {
         "pageId": page_id,
         "blocksHash": blocks_hash,
-        "heatmapHash": heatmap_hash,
-        "heatmapUploadId": upload_id,
         "updatedAt": _now_text(),
     }
     write_json_atomic(options.map_path, state, indent=2)
     print("✏️  阅读统计页已更新")
+    return "updated"
+
+
+def publish_bookshelf(
+    client: Any,
+    dataset: dict[str, Any],
+    stats: dict[str, Any] | None,
+    options: PublishOptions,
+    state: dict[str, Any],
+) -> str:
+    """发布「书架」页：热力图 + 概览 + 标题 + linked view 提示。
+
+    不能用 replace_children！用户会在页面里手动插 linked view，清空重建会把它们删掉。
+    因此这里记录自己创建的 block id，内容变了就原地 update（保住顺序和用户内容）。
+
+    Args:
+        client: Notion 客户端（dry-run 时可以为 None）。
+        dataset: load_dataset 的返回值。
+        stats: data/stats.json 内容。
+        options: 发布参数。
+        state: data/notion_map.json 内容（原地更新）。
+
+    Returns:
+        动作："updated" / "skipped" / "dry-run" / "disabled"。
+    """
+    entry = state.get("_bookshelf") or {}
+    page_id = options.bookshelf_page_id or entry.get("pageId") or ""
+    if not page_id:
+        print("⏭️  未配置 bookshelfPageId，跳过书架页")
+        return "disabled"
+
+    today = options.today or datetime.now(CST).date()
+    daily = (stats or {}).get("dailyReadSeconds") or {}
+    png = render_heatmap_png(daily, today.year, today)
+    heatmap_hash = bytes_hash(png)
+    summary_blocks = build_bookshelf_blocks(stats, dataset["books"], "placeholder")
+    content_key = content_hash(
+        {
+            "heatmap": heatmap_hash,
+            "summary": content_hash(summary_blocks[1]),
+        }
+    )
+    if options.dry_run:
+        print(f"  [dry-run] 书架页: {len(summary_blocks)} 个 block")
+        return "dry-run"
+
+    block_ids = [str(block_id) for block_id in entry.get("blockIds") or []]
+    if (
+        not options.force
+        and entry.get("pageId") == page_id
+        and entry.get("contentKey") == content_key
+        and len(block_ids) == len(summary_blocks)
+    ):
+        print("⏭️  书架页未变化")
+        return "skipped"
+
+    upload_id = _heatmap_upload(client, png, heatmap_hash, options, state)
+    blocks = build_bookshelf_blocks(stats, dataset["books"], upload_id)
+    existing_ids = {child["id"] for child in list_children(client, page_id)}
+    reusable = (
+        len(block_ids) == len(blocks)
+        and bool(block_ids)
+        and all(block_id in existing_ids for block_id in block_ids)
+    )
+    if reusable:
+        update_blocks(client, block_ids, blocks, options.pace)
+    else:
+        # 首次发布，或用户删过我们的 block：清掉旧块后重新追加，记下新 id
+        for block_id in block_ids:
+            if block_id in existing_ids:
+                client.blocks.delete(block_id=block_id)
+                options.pace.wait()
+        block_ids = append_blocks_returning_ids(client, page_id, blocks, options.pace)
+
+    state["_bookshelf"] = {
+        "pageId": page_id,
+        "blockIds": block_ids,
+        "contentKey": content_key,
+        "updatedAt": _now_text(),
+    }
+    write_json_atomic(options.map_path, state, indent=2)
+    print("✏️  书架页已更新")
     return "updated"
 
 
@@ -318,11 +428,15 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None, help="最多发布多少本书(调试用)")
     parser.add_argument("--force", action="store_true", help="忽略内容 hash,强制重写页面")
     parser.add_argument("--skip-stats", action="store_true", help="跳过阅读统计页")
+    parser.add_argument("--skip-bookshelf", action="store_true", help="跳过书架页")
     args = parser.parse_args()
 
     ids = read_json(IDS_FILE)
     database_id = os.getenv("NOTION_DATABASE_ID") or _id_from_file(ids, "databaseId")
     stats_page_id = os.getenv("NOTION_STATS_PAGE_ID") or _id_from_file(ids, "statsPageId")
+    bookshelf_page_id = os.getenv("NOTION_BOOKSHELF_PAGE_ID") or _id_from_file(
+        ids, "bookshelfPageId"
+    )
     token = os.getenv("NOTION_TOKEN")
 
     if not args.dry_run:
@@ -345,6 +459,7 @@ def main() -> None:
         layout=load_layout(LAYOUT_FILE),
         database_id=database_id,
         stats_page_id=stats_page_id,
+        bookshelf_page_id=bookshelf_page_id,
         map_path=MAP_FILE,
         dry_run=args.dry_run,
         force=args.force,
@@ -361,6 +476,10 @@ def main() -> None:
     )
     if not args.skip_stats:
         publish_stats(client, dataset, stats if isinstance(stats, dict) else None, options, state)
+    if not args.skip_bookshelf:
+        publish_bookshelf(
+            client, dataset, stats if isinstance(stats, dict) else None, options, state
+        )
 
 
 if __name__ == "__main__":

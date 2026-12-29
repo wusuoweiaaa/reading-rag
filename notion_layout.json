@@ -1,10 +1,15 @@
 {
   "databaseTitle": "微信读书笔记",
   "statsPageTitle": "阅读统计",
+  "bookshelfPageTitle": "书架",
   "properties": {
     "title": "书名",
     "author": "作者",
     "categories": "分类",
+    "cover": "封面",
+    "status": "状态",
+    "year": "年份",
+    "readTime": "阅读时长",
     "progress": "阅读进度",
     "highlightCount": "划线数",
     "thoughtCount": "想法数",

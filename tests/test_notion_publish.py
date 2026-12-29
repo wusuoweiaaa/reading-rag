@@ -14,6 +14,7 @@ from notion_publish import (
     PublishOptions,
     load_dataset,
     publish_books,
+    publish_bookshelf,
     publish_stats,
 )
 from tests.factories import make_book, make_highlight, make_stats, make_thought
@@ -27,15 +28,18 @@ class FakeClient:
         self.pages_updated: list[tuple[str, dict[str, Any]]] = []
         self.blocks_appended: list[tuple[str, list[dict[str, Any]]]] = []
         self.blocks_deleted: list[str] = []
+        self.blocks_updated: list[tuple[str, dict[str, Any]]] = []
         self.page_children: dict[str, list[dict[str, Any]]] = {}
         self.uploads: list[dict[str, Any]] = []
         self.fail_next_create = False
         self._page_seq = 0
         self._upload_seq = 0
+        self._block_seq = 0
         self.pages = types.SimpleNamespace(create=self._create_page, update=self._update_page)
         self.blocks = types.SimpleNamespace(
             children=types.SimpleNamespace(append=self._append_blocks, list=self._list_blocks),
             delete=self._delete_block,
+            update=self._update_block,
         )
         self.file_uploads = types.SimpleNamespace(
             create=self._create_upload,
@@ -58,7 +62,11 @@ class FakeClient:
 
     def _append_blocks(self, block_id: str, children: list[dict[str, Any]]) -> dict[str, Any]:
         self.blocks_appended.append((block_id, children))
-        return {"results": []}
+        results = []
+        for _child in children:
+            self._block_seq += 1
+            results.append({"id": f"block_{self._block_seq}"})
+        return {"results": results}
 
     def _list_blocks(self, block_id: str, start_cursor: str | None = None) -> dict[str, Any]:
         return {
@@ -69,6 +77,10 @@ class FakeClient:
 
     def _delete_block(self, block_id: str) -> dict[str, Any]:
         self.blocks_deleted.append(block_id)
+        return {"id": block_id}
+
+    def _update_block(self, block_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.blocks_updated.append((block_id, kwargs))
         return {"id": block_id}
 
     def _create_upload(self, **kwargs: Any) -> dict[str, Any]:
@@ -281,7 +293,7 @@ def test_publish_stats_uploads_heatmap_and_updates_page(tmp_path: Path) -> None:
     assert sent_file[0] == "reading-heatmap.png"
     assert sent_file[1].startswith(b"\x89PNG")
     assert state["_stats"]["pageId"] == "stats_page"
-    assert state["_stats"]["heatmapUploadId"] == "upload_1"
+    assert state["_heatmap"]["heatmapUploadId"] == "upload_1"
     appended_blocks = client.blocks_appended[0][1]
     images = [block for block in appended_blocks if block["type"] == "image"]
     assert images == [image_block("upload_1")]
@@ -308,6 +320,90 @@ def test_publish_stats_disabled_without_page_id(tmp_path: Path) -> None:
     options = _options(tmp_path, stats_page_id="")
 
     assert publish_stats(None, _dataset(), make_stats(), options, {}) == "disabled"
+
+
+def test_publish_bookshelf_creates_blocks_and_records_ids(tmp_path: Path) -> None:
+    """首次发布书架页：上传热力图 → 追加 4 个 block → 记下 block id 供以后原地更新。"""
+    client = FakeClient()
+    options = _options(tmp_path, bookshelf_page_id="shelf_page")
+    state: dict[str, Any] = {}
+
+    result = publish_bookshelf(client, _dataset(), make_stats(), options, state)
+
+    assert result == "updated"
+    appended = client.blocks_appended[0][1]
+    assert [block["type"] for block in appended] == [
+        "image",
+        "paragraph",
+        "heading_2",
+        "paragraph",
+    ]
+    assert [item["stage"] for item in client.uploads] == ["create", "send"]
+    assert state["_bookshelf"]["pageId"] == "shelf_page"
+    assert state["_bookshelf"]["blockIds"] == [
+        "block_1",
+        "block_2",
+        "block_3",
+        "block_4",
+    ]
+
+
+def test_publish_bookshelf_updates_in_place_and_keeps_user_blocks(tmp_path: Path) -> None:
+    """内容变化时原地更新自己的 block，不删用户手动插的 linked view。"""
+    client = FakeClient()
+    options = _options(tmp_path, bookshelf_page_id="shelf_page")
+    state: dict[str, Any] = {}
+    publish_bookshelf(client, _dataset(), make_stats(), options, state)
+    block_ids = state["_bookshelf"]["blockIds"]
+    client.page_children["shelf_page"] = [
+        *({"id": block_id} for block_id in block_ids),
+        {"id": "user_linked_view"},
+    ]
+    client.blocks_appended.clear()
+    client.blocks_updated.clear()
+
+    changed = _dataset(books=[make_book(), make_book(book_id="2002", title="新书")])
+    result = publish_bookshelf(client, changed, make_stats(), options, state)
+
+    assert result == "updated"
+    assert client.blocks_deleted == []
+    assert client.blocks_appended == []
+    assert [block_id for block_id, _ in client.blocks_updated] == block_ids
+
+
+def test_publish_bookshelf_skips_when_unchanged(tmp_path: Path) -> None:
+    """热力图和概览都没变时跳过，不重复上传也不重写 block。"""
+    client = FakeClient()
+    options = _options(tmp_path, bookshelf_page_id="shelf_page")
+    state: dict[str, Any] = {}
+    publish_bookshelf(client, _dataset(), make_stats(), options, state)
+    uploads_before = len(client.uploads)
+    updates_before = len(client.blocks_updated)
+
+    result = publish_bookshelf(client, _dataset(), make_stats(), options, state)
+
+    assert result == "skipped"
+    assert len(client.uploads) == uploads_before
+    assert len(client.blocks_updated) == updates_before
+
+
+def test_publish_bookshelf_disabled_without_page_id(tmp_path: Path) -> None:
+    """没有 bookshelfPageId 时跳过书架页。"""
+    options = _options(tmp_path, bookshelf_page_id="")
+
+    assert publish_bookshelf(None, _dataset(), make_stats(), options, {}) == "disabled"
+
+
+def test_publish_stats_and_bookshelf_share_one_heatmap_upload(tmp_path: Path) -> None:
+    """统计页和书架页共用同一张热力图：第二次不再重复上传。"""
+    client = FakeClient()
+    options = _options(tmp_path, bookshelf_page_id="shelf_page")
+    state: dict[str, Any] = {}
+
+    publish_stats(client, _dataset(), make_stats(), options, state)
+    publish_bookshelf(client, _dataset(), make_stats(), options, state)
+
+    assert [item["stage"] for item in client.uploads] == ["create", "send"]
 
 
 def test_load_dataset_groups_by_book_id(tmp_path: Path) -> None:
