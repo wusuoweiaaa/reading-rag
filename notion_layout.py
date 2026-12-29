@@ -331,20 +331,68 @@ def progress_bar_rich_text(book: dict[str, Any]) -> list[dict[str, Any]]:
     return segments
 
 
-def year_select_options(books: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """年份 select 的选项列表：按年份倒序。
-
-    Notion 的分组顺序跟 select 选项顺序一致，所以把新的年份排在前面，
-    分组就自动是 2026 → 2025 → 2024…，不用手动拖。
+def year_counts(books: list[dict[str, Any]]) -> dict[int, int]:
+    """统计每个年份的书本数。
 
     Args:
         books: data/books.json 的内容。
 
     Returns:
-        选项列表，如 ``[{"name": "2026"}, {"name": "2025"}]``。
+        {年份: 本数}。
     """
-    years = {book_year(book) for book in books if book_year(book)}
-    return [{"name": str(year)} for year in sorted(years, reverse=True)]
+    counts: dict[int, int] = {}
+    for book in books:
+        year = book_year(book)
+        if not year:
+            continue
+        counts[year] = counts.get(year, 0) + 1
+    return counts
+
+
+def year_option_name(year: int, count: int) -> str:
+    """年份选项名（Notion 分组标题直接显示它）：``2026 · 87 本``。
+
+    Args:
+        year: 四位数年份。
+        count: 该年份的书本数。
+
+    Returns:
+        写成 select 选项名的字符串。
+    """
+    return f"{year} · {count} 本"
+
+
+def year_name_map(books: list[dict[str, Any]]) -> dict[int, str]:
+    """{年份: 选项名}，供 page_properties 写 select 值用（与选项名必须一致）。
+
+    Args:
+        books: data/books.json 的内容。
+
+    Returns:
+        年份 → 选项名。
+    """
+    counts = year_counts(books)
+    return {year: year_option_name(year, counts[year]) for year in counts}
+
+
+def year_select_options(books: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """年份 select 的选项列表：按年份倒序且名称带数量。
+
+    Notion 的分组顺序跟 select 选项顺序一致，所以新的年份排在前面，
+    分组就自动是 2026 → 2025 → 2024…，不用手动拖；分组标题只能显示
+    选项名，所以把数量写进名字里。
+
+    Args:
+        books: data/books.json 的内容。
+
+    Returns:
+        选项列表，如 ``[{"name": "2026 · 87 本"}]``。
+    """
+    counts = year_counts(books)
+    return [
+        {"name": year_option_name(year, counts[year])}
+        for year in sorted(counts, reverse=True)
+    ]
 
 
 def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
@@ -379,7 +427,11 @@ def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, Any]:
+def page_properties(
+    book: dict[str, Any],
+    layout: dict[str, Any],
+    year_names: dict[int, str] | None = None,
+) -> dict[str, Any]:
     """把一本 book 转成 Notion page properties。
 
     「读完」用书架口径的 finishReading（1=读完），不要用 notebook 的 markedStatus
@@ -388,6 +440,7 @@ def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, A
     Args:
         book: data/books.json 里的一条记录。
         layout: 布局配置。
+        year_names: {年份: 选项名}；传了就用它写 年份 的 select 值（与选项名一致）。
 
     Returns:
         Notion page properties。
@@ -396,6 +449,9 @@ def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, A
     category_names = list(dict.fromkeys(book.get("categories") or []))
     status = book_status(book)
     year = book_year(book)
+    year_text = None
+    if year:
+        year_text = (year_names or {}).get(year) or str(year)
     cover_url = book.get("cover") or ""
     cover_files: list[dict[str, Any]] = []
     if cover_url:
@@ -410,7 +466,7 @@ def page_properties(book: dict[str, Any], layout: dict[str, Any]) -> dict[str, A
         },
         names["cover"]: {"files": cover_files},
         names["status"]: {"select": {"name": status} if status else None},
-        names["year"]: {"select": {"name": str(year)} if year else None},
+        names["year"]: {"select": {"name": year_text} if year_text else None},
         names["readTime"]: {"rich_text": rich_text(read_time_text(book))},
         names["progress"]: {"number": book.get("readingProgress")},
         names["progressBar"]: {"rich_text": progress_bar_rich_text(book)},

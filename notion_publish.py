@@ -41,6 +41,7 @@ from notion_layout import (
     page_cover,
     page_properties,
     render_heatmap_png,
+    year_name_map,
     year_select_options,
 )
 from notion_setup import add_missing_properties, fix_property_types
@@ -196,6 +197,8 @@ def publish_books(
     """
     counters = {"created": 0, "updated": 0, "skipped": 0, "failed": 0}
     books = _filter_books(dataset["books"], options.only_books, options.limit)
+    # 年份 的 select 值必须与选项名一致（选项名里带数量），所以整份数据集算一次映射
+    year_names = year_name_map(dataset["books"])
     for book in books:
         book_id = str(book.get("bookId") or "")
         title = book.get("title") or "未知书名"
@@ -206,7 +209,7 @@ def publish_books(
             options.layout,
         )
         page = {
-            "properties": page_properties(book, options.layout),
+            "properties": page_properties(book, options.layout, year_names),
             "cover": page_cover(book, options.layout),
             "blocks": blocks,
             "blocksHash": content_hash(blocks),

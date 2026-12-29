@@ -37,6 +37,7 @@ from notion_layout import (
     render_heatmap_png,
     rich_text,
     year_grid,
+    year_name_map,
     year_select_options,
 )
 from tests.factories import make_book, make_highlight, make_stats, make_thought
@@ -541,7 +542,7 @@ def test_bookshelf_summary_text_counts_books() -> None:
 
 
 def test_year_select_options_are_descending() -> None:
-    """年份选项倒序（新的在前），Notion 分组顺序会跟着这个走。"""
+    """年份选项倒序且带数量（分组标题直接显示选项名）。"""
     books = [
         make_book(book_id="1", last_read_time="2024-05-01 10:00"),
         make_book(book_id="2", last_read_time="2026-01-02 10:00"),
@@ -551,10 +552,34 @@ def test_year_select_options_are_descending() -> None:
     ]
 
     assert year_select_options(books) == [
-        {"name": "2026"},
-        {"name": "2025"},
-        {"name": "2024"},
+        {"name": "2026 · 1 本"},
+        {"name": "2025 · 2 本"},
+        {"name": "2024 · 1 本"},
     ]
+
+
+def test_year_name_map_matches_select_options() -> None:
+    """year_name_map 的值必须与选项名一致，否则写入时 Notion 会不匹配。"""
+    books = [
+        make_book(book_id="1", last_read_time="2025-03-03 10:00"),
+        make_book(book_id="2", last_read_time="2025-06-06 10:00"),
+    ]
+
+    assert year_name_map(books) == {2025: "2025 · 2 本"}
+    option_names = [option["name"] for option in year_select_options(books)]
+    assert option_names == ["2025 · 2 本"]
+
+
+def test_page_properties_use_year_name_map_when_given() -> None:
+    """传了 year_names 时，年份 select 值写成带数量的选项名。"""
+    layout = load_layout(None)
+    book = make_book(last_read_time="2025-03-03 10:00")
+
+    properties = page_properties(book, layout, {2025: "2025 · 2 本"})
+
+    assert properties[layout["properties"]["year"]] == {
+        "select": {"name": "2025 · 2 本"}
+    }
 
 
 def test_build_bookshelf_blocks_order_and_hint() -> None:
