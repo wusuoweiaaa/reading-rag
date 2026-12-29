@@ -433,20 +433,16 @@ def test_database_properties_declare_bookshelf_columns() -> None:
     assert properties[names["readTime"]] == {"rich_text": {}}
 
 
-def test_book_status_infers_done_reading_want_and_unknown() -> None:
-    """状态推断：读完=已读，有进度=在读，在书架且进度 0=想读，进度未知留空。"""
+def test_book_status_infers_done_reading_and_want() -> None:
+    """状态推断：读完=已读，有进度=在读，否则想读（不会留空）。"""
     assert book_status(make_book(finish_reading=1, reading_progress=100)) == "已读"
     assert book_status(make_book(finish_reading=0, reading_progress=8)) == "在读"
     assert book_status(make_book(finish_reading=0, reading_progress=0)) == "想读"
-    assert (
-        book_status(make_book(finish_reading=0, reading_progress=None, has_notes=False, in_shelf=False))
-        is None
-    )
-    assert book_status(make_book(finish_reading=0, reading_progress=0, in_shelf=False)) is None
+    assert book_status(make_book(finish_reading=0, reading_progress=0, in_shelf=False)) == "想读"
 
 
 def test_book_status_falls_back_when_progress_unknown() -> None:
-    """进度未知时：有阅读时长或记过笔记算在读，在书架算想读，都没有才留空。"""
+    """进度未知时：有阅读时长或笔记算在读，什么都没有就归想读。"""
     assert book_status(make_book(reading_progress=None, read_seconds=300)) == "在读"
     assert book_status(make_book(reading_progress=None, has_notes=True)) == "在读"
     assert (
@@ -457,7 +453,7 @@ def test_book_status_falls_back_when_progress_unknown() -> None:
         book_status(
             make_book(reading_progress=None, has_notes=False, in_shelf=False, read_seconds=0)
         )
-        is None
+        == "想读"
     )
 
 
@@ -528,8 +524,8 @@ def test_page_properties_include_bookshelf_columns() -> None:
     )
 
 
-def test_page_properties_leave_status_and_year_empty_when_unknown() -> None:
-    """进度和两个时间都未知时，状态/年份写 None（清空而不是瞎猜）。"""
+def test_page_properties_leave_year_empty_when_unknown() -> None:
+    """两个时间都没有时，年份写 None（清空）；状态则无条件落成 想读。"""
     layout = load_layout(None)
     names = layout["properties"]
 
@@ -544,7 +540,7 @@ def test_page_properties_leave_status_and_year_empty_when_unknown() -> None:
         layout,
     )
 
-    assert properties[names["status"]] == {"select": None}
+    assert properties[names["status"]] == {"select": {"name": "想读"}}
     assert properties[names["year"]] == {"select": None}
 
 

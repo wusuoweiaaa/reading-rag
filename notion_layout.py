@@ -237,18 +237,17 @@ def format_duration(seconds: float | None) -> str:
     return "不足 1 分钟"
 
 
-def book_status(book: dict[str, Any]) -> str | None:
+def book_status(book: dict[str, Any]) -> str:
     """按读完状态和阅读进度推断书架卡片用的状态标签。
 
-    已读完 → 已读；进度 > 0 → 在读；进度 0 且在书架 → 想读。
-    进度未知时按旁证兜底：有阅读时长或记过笔记 → 在读，在书架 → 想读；
-    都没有才留空（不瞎猜）。
+    已读完 → 已读；进度 > 0 → 在读；进度 0 → 想读。
+    进度未知时按旁证兜底：有阅读时长或记过笔记 → 在读，其余（包括什么都没有）→ 想读。
 
     Args:
         book: data/books.json 里的一条记录。
 
     Returns:
-        状态字符串；无法判断时返回 None。
+        状态字符串。
     """
     if book.get("finishReading") == 1:
         return STATUS_DONE
@@ -256,13 +255,11 @@ def book_status(book: dict[str, Any]) -> str | None:
     if progress is not None:
         if progress > 0:
             return STATUS_READING
-        return STATUS_WANT if book.get("inShelf") else None
-    # 进度未知的兜底：读过（有时长）或记过笔记就是「在读」
+        return STATUS_WANT
+    # 进度未知的兜底：读过（有时长）或记过笔记就是「在读」，不然就归想读
     if (book.get("readSeconds") or 0) > 0 or book.get("hasNotes"):
         return STATUS_READING
-    if book.get("inShelf"):
-        return STATUS_WANT
-    return None
+    return STATUS_WANT
 
 
 def book_year(book: dict[str, Any]) -> int | None:
@@ -493,7 +490,7 @@ def page_properties(
             "multi_select": [{"name": name} for name in category_names]
         },
         names["cover"]: {"files": cover_files},
-        names["status"]: {"select": {"name": status} if status else None},
+        names["status"]: {"select": {"name": status}},
         names["year"]: {"select": {"name": year_text} if year_text else None},
         names["readTime"]: {"rich_text": rich_text(read_time_text(book))},
         names["progress"]: {"number": book.get("readingProgress")},
