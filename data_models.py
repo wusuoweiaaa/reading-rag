@@ -53,6 +53,17 @@ class Book(BaseModel):
     readDays: int | None = Field(
         None, description="单本阅读天数（/book/readinfo 的 totalReadDay）；未拓取时为 None"
     )
+    readStartTime: str | None = Field(
+        None, description="开始阅读时间（北京时间 YYYY-MM-DD HH:MM，来自 readinfo 的 beginReadingDate）"
+    )
+    intro: str | None = Field(None, description="书籍简介（/book/info 的 intro）；未拓取时为 None")
+    rating: float | None = Field(
+        None, description="综合评分 0-10（/book/info 的 newRating ÷ 100，例如 951 → 9.51）"
+    )
+    myRating: float | None = Field(
+        None,
+        description="我的评分 0-10（/review/list/mine 里书评的 star × 2）；未评分时为 None",
+    )
     highlightCount: int = Field(0, description="本地实际导出的划线条数")
     thoughtCount: int = Field(0, description="本地实际导出的想法条数")
     chapterCount: int = Field(0, description="本地实际导出的章节数")

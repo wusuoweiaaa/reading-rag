@@ -32,6 +32,7 @@ SYNCKEY_FILE = Path(os.getenv("WEREAD_SYNCKEY_FILE", "./weread_synckeys.json"))
 STATS_FILE = Path(os.getenv("WEREAD_STATS_FILE", "./weread_stats.json"))
 SHELF_FILE = Path(os.getenv("WEREAD_SHELF_FILE", "./weread_shelf.json"))
 READINFO_FILE = Path(os.getenv("WEREAD_READINFO_FILE", "./weread_readinfo.json"))
+BOOKINFO_FILE = Path(os.getenv("WEREAD_BOOKINFO_FILE", "./weread_bookinfo.json"))
 DUPLICATE_DIR = SAVE_DIR / "_duplicates"  # 历史重复文件备份到这里
 NOTEBOOK_PAGE_SIZE = 200  # 笔记本列表每页条数
 SKILL_VERSION = "1.0.3"   # 网关要求上报的 skill 版本
@@ -276,6 +277,78 @@ def sync_shelf(notebook_ids: set[str]) -> dict[str, Any] | None:
         f"(缓存 {len(progress) - fetched} 本)"
     )
     return {"fetched_at": int(time.time()), "books": shelf_books, "progress": progress}
+
+
+def fetch_bookinfo(book_id: str) -> dict[str, Any] | None:
+    """抓书籍详情（/book/info）：只留简介和评分这几个几乎不变的字段。
+
+    Args:
+        book_id: 书籍 ID。
+
+    Returns:
+        详情 dict；接口失败返回 None。
+    """
+    data = call_gateway("/book/info", {"bookId": book_id})
+    if not data:
+        return None
+    return {
+        "intro": data.get("intro") or "",
+        "rating": data.get("newRating"),
+        "ratingCount": data.get("newRatingCount"),
+        "isbn": data.get("isbn"),
+        "publisher": data.get("publisher"),
+        "wordCount": data.get("wordCount"),
+    }
+
+
+def sync_bookinfo(
+    notebook_items: list[dict[str, Any]], shelf_books: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """抓书名简介/评分；抓过一次就缓存（这些字段几乎不变，不需要天天重拉）。
+
+    Args:
+        notebook_items: /user/notebooks 返回的条目列表。
+        shelf_books: /shelf/sync 返回的书架条目列表。
+
+    Returns:
+        {"fetched_at", "books": {bookId: {intro, rating, ...}}}。
+    """
+    previous = read_json(BOOKINFO_FILE)
+    if not isinstance(previous, dict):
+        previous = {}
+    previous_books = previous.get("books") or {}
+
+    book_ids: list[str] = []
+    for item in notebook_items:
+        book_id = str((item.get("book") or {}).get("bookId") or "")
+        if book_id:
+            book_ids.append(book_id)
+    notebook_ids = set(book_ids)
+    for shelf_book in shelf_books:
+        book_id = str(shelf_book.get("bookId") or "")
+        if book_id and book_id not in notebook_ids:
+            book_ids.append(book_id)
+
+    print("\n📖 抓取书籍简介与评分...")
+    fetched_count = 0
+    cached_count = 0
+    result_books: dict[str, Any] = {}
+    for book_id in book_ids:
+        cached = previous_books.get(book_id)
+        if cached:
+            result_books[book_id] = cached
+            cached_count += 1
+            continue
+        info = fetch_bookinfo(book_id)
+        time.sleep(REQUEST_INTERVAL)
+        if info is None:
+            continue
+        info["fetched_at"] = int(time.time())
+        result_books[book_id] = info
+        fetched_count += 1
+
+    print(f"   ✓ 读取 {fetched_count} 本, 缓存复用 {cached_count} 本")
+    return {"fetched_at": int(time.time()), "books": result_books}
 
 
 def fetch_readinfo(book_id: str) -> dict[str, Any] | None:
@@ -735,11 +808,13 @@ def sync_all_notes(
         write_json_atomic(SHELF_FILE, shelf, indent=2)
 
     if only_books:
-        print("\n⏱️ --book 模式，跳过单本阅读时长抓取")
+        print("\n⏱️ --book 模式，跳过单本阅读时长与书籍详情抓取")
     else:
         shelf_books = (shelf or {}).get("books") or []
         readinfo = sync_readinfo(books, shelf_books)
         write_json_atomic(READINFO_FILE, readinfo, indent=2)
+        bookinfo = sync_bookinfo(books, shelf_books)
+        write_json_atomic(BOOKINFO_FILE, bookinfo, indent=2)
 
     print("\n📊 抓取阅读统计...")
     stats = fetch_reading_stats()
@@ -756,6 +831,7 @@ def sync_all_notes(
     print(f"\n🎉 同步完成: 更新 {updated_books} 本,跳过 {skipped_books} 本(未变化)")
     print(f"   原始数据 {SAVE_DIR}/,游标 {SYNCKEY_FILE},统计 {STATS_FILE},书架 {SHELF_FILE}")
     print(f"   单本时长 {READINFO_FILE}")
+    print(f"   书籍详情 {BOOKINFO_FILE}")
 
 
 def main() -> None:

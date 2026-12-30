@@ -460,3 +460,58 @@ def test_sync_readinfo_refetches_when_read_time_changes(
     assert second["books"]["2002"]["stamp"] == sync.readinfo_stamp(
         None, shelf_books[0]
     )
+
+
+def test_fetch_bookinfo_maps_intro_and_rating(monkeypatch: Any) -> None:
+    """fetch_bookinfo 只留简介/评分等几个几乎不变的字段。"""
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert api_name == "/book/info"
+        assert params == {"bookId": "1001"}
+        return {
+            "intro": "简介正文",
+            "newRating": 951,
+            "newRatingCount": 120,
+            "isbn": "978",
+            "publisher": "出版社",
+            "wordCount": 120000,
+            "title": "测试书",
+        }
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+
+    info = sync.fetch_bookinfo("1001")
+
+    assert info == {
+        "intro": "简介正文",
+        "rating": 951,
+        "ratingCount": 120,
+        "isbn": "978",
+        "publisher": "出版社",
+        "wordCount": 120000,
+    }
+
+
+def test_sync_bookinfo_caches_forever(tmp_path: Path, monkeypatch: Any) -> None:
+    """简介/评分抓过一次就缓存，第二次一个请求也不发。"""
+    bookinfo_file = tmp_path / "weread_bookinfo.json"
+    monkeypatch.setattr(sync, "BOOKINFO_FILE", bookinfo_file)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    calls: list[str] = []
+
+    def fake_call(api_name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append(str((params or {}).get("bookId")))
+        return {"intro": "简介", "newRating": 900}
+
+    monkeypatch.setattr(sync, "call_gateway", fake_call)
+    items = [make_notebook_item(book_id="1001")]
+    shelf_books = [make_shelf_book(book_id="2002")]
+
+    first = sync.sync_bookinfo(items, shelf_books)
+    bookinfo_file.write_text(json.dumps(first, ensure_ascii=False), encoding="utf-8")
+    calls.clear()
+    second = sync.sync_bookinfo(items, shelf_books)
+
+    assert sorted(first["books"]) == ["1001", "2002"]
+    assert calls == []
+    assert sorted(second["books"]) == ["1001", "2002"]

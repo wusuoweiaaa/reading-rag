@@ -21,6 +21,7 @@ RAW_DIR = Path(os.getenv("WEREAD_RAW_DIR", "./weread_raw_json"))
 STATS_FILE = Path(os.getenv("WEREAD_STATS_FILE", "./weread_stats.json"))
 SHELF_FILE = Path(os.getenv("WEREAD_SHELF_FILE", "./weread_shelf.json"))
 READINFO_FILE = Path(os.getenv("WEREAD_READINFO_FILE", "./weread_readinfo.json"))
+BOOKINFO_FILE = Path(os.getenv("WEREAD_BOOKINFO_FILE", "./weread_bookinfo.json"))
 DATA_DIR = Path(os.getenv("WEREAD_DATA_DIR", "./data"))
 OUTPUT_FILE = Path(os.getenv("WEREAD_NOTES_FILE", "./notes.json"))
 
@@ -254,6 +255,30 @@ def _chapter_idx(indices: dict[int, int], chapter_uid: Any, fallback: Any) -> in
     return indices.get(key) if key is not None else None
 
 
+def my_rating_from_reviews(reviews: list[dict[str, Any]]) -> int | None:
+    """从个人想法/点评里找出「我的评分」，统一成 0-10 分（接口 star 是 1-5 星 → ×2）。
+
+    优先取不挂章节的整本书评；都没标星时返回 None（未评分）。
+
+    Args:
+        reviews: 原始 asset 的 my_independent_notes 列表。
+
+    Returns:
+        0-10 的评分；未评分返回 None。
+    """
+    fallback: int | None = None
+    for item in reviews:
+        review = item.get("review") or {}
+        star = review.get("star")
+        if not isinstance(star, int) or star <= 0:
+            continue
+        if review.get("chapterUid"):
+            fallback = fallback or star * 2
+            continue
+        return star * 2
+    return fallback
+
+
 def build_book(
     data: dict[str, Any], shelf_book: dict[str, Any] | None = None
 ) -> Book:
@@ -304,6 +329,7 @@ def build_book(
         thoughtCount=len(reviews),
         chapterCount=len(chapters),
         hasChapters="book_chapters" in data,
+        myRating=my_rating_from_reviews(reviews),
     )
 
 
@@ -383,12 +409,31 @@ def apply_readinfo(book: Book, info: dict[str, Any] | None) -> None:
     if book.readUpdateTime is None and last_reading_date:
         book.readUpdateTime = int(last_reading_date)
         book.lastReadTime = ts_to_str(last_reading_date)
+    if book.readStartTime is None and info.get("beginReadingDate"):
+        book.readStartTime = ts_to_str(info.get("beginReadingDate"))
+
+
+def apply_bookinfo(book: Book, info: dict[str, Any] | None) -> None:
+    """把 /book/info 的简介与综合评分补到 Book 上（原地修改）。
+
+    Args:
+        book: 待补充的 Book。
+        info: weread_bookinfo.json 里的单本记录；没有时传 None。
+    """
+    if not info:
+        return
+    if book.intro is None and info.get("intro"):
+        book.intro = str(info["intro"])
+    if book.rating is None and info.get("rating") is not None:
+        # 接口的 newRating 是 0-1000（推荐值），展示用 0-10 分
+        book.rating = round(int(info["rating"]) / 100, 2)
 
 
 def build_books(
     assets: list[dict[str, Any]],
     shelf_raw: dict[str, Any] | None,
     readinfo_raw: dict[str, Any] | None = None,
+    bookinfo_raw: dict[str, Any] | None = None,
 ) -> list[Book]:
     """合并有笔记的书和书架书（按 bookId 去重，有笔记的数据优先）。
 
@@ -396,6 +441,7 @@ def build_books(
         assets: 原始 book json 内容列表（有笔记的书）。
         shelf_raw: weread_shelf.json 内容（可能没有）。
         readinfo_raw: weread_readinfo.json 内容（可能没有，没有就不补时长）。
+        bookinfo_raw: weread_bookinfo.json 内容（可能没有，没有就不补简介/评分）。
 
     Returns:
         Book 列表：先是有笔记的书，再是按最近阅读时间倒序的无笔记书架书。
@@ -403,6 +449,7 @@ def build_books(
     shelf_books = (shelf_raw or {}).get("books") or []
     progress_by_book = (shelf_raw or {}).get("progress") or {}
     readinfo_by_book = (readinfo_raw or {}).get("books") or {}
+    bookinfo_by_book = (bookinfo_raw or {}).get("books") or {}
     shelf_by_id: dict[str, dict[str, Any]] = {}
     for shelf_book in shelf_books:
         book_id = str(shelf_book.get("bookId") or "")
@@ -416,6 +463,7 @@ def build_books(
         notebook_ids.add(book_id)
         notebook_book = build_book(asset, shelf_by_id.get(book_id))
         apply_readinfo(notebook_book, readinfo_by_book.get(book_id))
+        apply_bookinfo(notebook_book, bookinfo_by_book.get(book_id))
         apply_finish_progress(notebook_book)
         books.append(notebook_book)
 
@@ -425,6 +473,7 @@ def build_books(
             continue
         shelf_only_book = build_shelf_book(shelf_book, progress_by_book.get(book_id))
         apply_readinfo(shelf_only_book, readinfo_by_book.get(book_id))
+        apply_bookinfo(shelf_only_book, bookinfo_by_book.get(book_id))
         apply_finish_progress(shelf_only_book)
         shelf_only.append(shelf_only_book)
     shelf_only.sort(key=lambda book: book.readUpdateTime or 0, reverse=True)
@@ -582,10 +631,12 @@ def normalize() -> None:
 
     shelf_raw = read_json(SHELF_FILE)
     readinfo_raw = read_json(READINFO_FILE)
+    bookinfo_raw = read_json(BOOKINFO_FILE)
     books = build_books(
         assets,
         shelf_raw if isinstance(shelf_raw, dict) else None,
         readinfo_raw if isinstance(readinfo_raw, dict) else None,
+        bookinfo_raw if isinstance(bookinfo_raw, dict) else None,
     )
     highlights = build_highlights(assets)
     thoughts = build_thoughts(assets)
@@ -609,6 +660,7 @@ def normalize() -> None:
             "shelfFile": str(SHELF_FILE),
             "statsFile": str(STATS_FILE),
             "readinfoFile": str(READINFO_FILE),
+            "bookinfoFile": str(BOOKINFO_FILE),
         },
     )
 

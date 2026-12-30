@@ -168,6 +168,10 @@ def test_add_missing_properties_patches_only_missing_columns() -> None:
             names["status"],
             names["year"],
             names["readTime"],
+            names["intro"],
+            names["rating"],
+            names["myRating"],
+            names["readStartTime"],
         ]
     )
     path, method, body = client.patched[0]

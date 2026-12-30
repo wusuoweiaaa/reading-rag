@@ -28,6 +28,7 @@ from notion_layout import (
     heatmap_level,
     heatmap_title,
     image_block,
+    intro_text,
     iso_time,
     load_layout,
     page_cover,
@@ -625,3 +626,62 @@ def test_build_bookshelf_blocks_order_and_hint() -> None:
     assert blocks[0] == image_block("upload_9")
     assert _block_text(blocks[2]) == "书架"
     assert _block_text(blocks[3]) == BOOKSHELF_HINT
+
+
+def test_database_properties_declare_intro_and_rating_columns() -> None:
+    """简介/综合评分/我的评分/开始阅读时间 四列的类型。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+    properties = database_properties(layout)
+
+    assert properties[names["intro"]] == {"rich_text": {}}
+    assert properties[names["rating"]] == {"number": {"format": "number"}}
+    assert properties[names["myRating"]] == {"number": {"format": "number"}}
+    assert properties[names["readStartTime"]] == {"date": {}}
+
+
+def test_page_properties_map_intro_rating_and_read_start_time() -> None:
+    """简介/评分/开始阅读时间 写入页面属性；没有时留空。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+
+    properties = page_properties(
+        make_book(
+            intro="一本书的简介",
+            rating=9.51,
+            my_rating=5,
+            read_start_time="2024-12-24 09:17",
+        ),
+        layout,
+    )
+
+    assert properties[names["intro"]]["rich_text"][0]["text"]["content"] == "一本书的简介"
+    assert properties[names["rating"]] == {"number": 9.51}
+    assert properties[names["myRating"]] == {"number": 5}
+    assert properties[names["readStartTime"]] == {
+        "date": {"start": "2024-12-24T09:17:00+08:00"}
+    }
+
+
+def test_page_properties_blank_intro_and_rating_when_missing() -> None:
+    """没有简介/评分时写空值（不报错）。"""
+    layout = load_layout(None)
+    names = layout["properties"]
+
+    properties = page_properties(make_book(), layout)
+
+    assert properties[names["intro"]] == {"rich_text": [{"type": "text", "text": {"content": ""}}]}
+    assert properties[names["rating"]] == {"number": None}
+    assert properties[names["myRating"]] == {"number": None}
+    assert properties[names["readStartTime"]] == {"date": None}
+
+
+def test_intro_text_truncates_to_notion_limit() -> None:
+    """超长简介截断到 1900 字以内（Notion rich_text 属性上限 2000 字）。"""
+    long_intro = "简" * 3000
+
+    text = intro_text(make_book(intro=long_intro))
+
+    assert len(text) == 1900
+    assert text.endswith("…")
+    assert intro_text(make_book(intro=None)) == ""

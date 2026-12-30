@@ -17,6 +17,7 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 
 RICH_TEXT_LIMIT = 2000
+INTRO_LIMIT = 1900  # 简介写进 rich_text 属性，留点余量给省略号
 CST = timezone(timedelta(hours=8))
 NO_CHAPTER = "no-chapter"
 
@@ -61,12 +62,16 @@ DEFAULT_LAYOUT: dict[str, Any] = {
         "status": "状态",
         "year": "年份",
         "readTime": "阅读时长",
+        "intro": "简介",
+        "rating": "综合评分",
+        "myRating": "我的评分",
         "progress": "阅读进度",
         "highlightCount": "划线数",
         "thoughtCount": "想法数",
         "lastNoteTime": "最近笔记时间",
         "finishReading": "读完",
         "lastReadTime": "最近阅读时间",
+        "readStartTime": "开始阅读时间",
     },
     "showCover": True,
     "showTimestamps": False,
@@ -293,6 +298,21 @@ def read_time_text(book: dict[str, Any]) -> str:
     return format_duration(seconds)
 
 
+def intro_text(book: dict[str, Any]) -> str:
+    """书籍简介（Notion rich_text 属性上限 2000 字，超长截断加省略号）。
+
+    Args:
+        book: data/books.json 里的一条记录。
+
+    Returns:
+        简介文本；没有简介时返回空字符串。
+    """
+    intro = (book.get("intro") or "").strip()
+    if len(intro) <= INTRO_LIMIT:
+        return intro
+    return intro[: INTRO_LIMIT - 1] + "…"
+
+
 def progress_fraction(book: dict[str, Any]) -> float | None:
     """阅读进度转成 0~1 的小数（Notion 的百分比格式会自动×100 显示）。
 
@@ -435,6 +455,10 @@ def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
         # 年份用 select 而不是 number：Notion 只允许 select/文本/日期等类型做分组
         names["year"]: {"select": {"options": []}},
         names["readTime"]: {"rich_text": {}},
+        names["intro"]: {"rich_text": {}},
+        names["rating"]: {"number": {"format": "number"}},
+        names["myRating"]: {"number": {"format": "number"}},
+        names["readStartTime"]: {"date": {}},
         # 百分比格式：写入 0~1，Notion 显示 65%；配合「显示为：条形」就是原生进度条
         names["progress"]: {"number": {"format": "percent"}},
         names["highlightCount"]: {"number": {"format": "number"}},
@@ -487,6 +511,10 @@ def page_properties(
         names["status"]: {"select": {"name": status}},
         names["year"]: {"select": {"name": year_text} if year_text else None},
         names["readTime"]: {"rich_text": rich_text(read_time_text(book))},
+        names["intro"]: {"rich_text": rich_text(intro_text(book))},
+        names["rating"]: {"number": book.get("rating")},
+        names["myRating"]: {"number": book.get("myRating")},
+        names["readStartTime"]: {"date": None},
         names["progress"]: {"number": progress_fraction(book)},
         names["highlightCount"]: {"number": book.get("highlightCount", 0)},
         names["thoughtCount"]: {"number": book.get("thoughtCount", 0)},
@@ -500,6 +528,9 @@ def page_properties(
     read_time = iso_time(book.get("lastReadTime"))
     if read_time:
         properties[names["lastReadTime"]] = {"date": {"start": read_time}}
+    start_time = iso_time(book.get("readStartTime"))
+    if start_time:
+        properties[names["readStartTime"]] = {"date": {"start": start_time}}
     return properties
 
 

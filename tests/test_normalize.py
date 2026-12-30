@@ -10,6 +10,7 @@ import normalize as norm
 from data_models import SCHEMA_VERSION, Book, DataMeta, Highlight, ReadingStats, Thought
 from tests.factories import (
     make_asset,
+    make_bookinfo,
     make_bookmark,
     make_chapter,
     make_notebook_item,
@@ -447,3 +448,45 @@ def test_build_books_keeps_notebook_progress_over_readinfo() -> None:
 
     assert books[0].readingProgress == 50
     assert books[0].readSeconds == 8901
+
+
+def test_build_books_maps_bookinfo_intro_and_rating() -> None:
+    """/book/info 的简介与综合评分会被合入 Book。"""
+    shelf_raw = {"books": [make_shelf_book(book_id="2002")]}
+    bookinfo_raw = {
+        "books": {"2002": make_bookinfo(intro="一本很有名的书", rating=951)}
+    }
+
+    books = norm.build_books([], shelf_raw, None, bookinfo_raw)
+
+    assert books[0].intro == "一本很有名的书"
+    assert books[0].rating == 9.51
+
+
+def test_build_books_maps_missing_bookinfo_to_none() -> None:
+    """没有抓过 /book/info 时简介/评分为 None（不当成空字符串）。"""
+    books = norm.build_books([], {"books": [make_shelf_book(book_id="2002")]})
+
+    assert books[0].intro is None
+    assert books[0].rating is None
+
+
+def test_apply_readinfo_sets_read_start_time() -> None:
+    """readinfo 的 beginReadingDate 会成为 readStartTime。"""
+    book = norm.build_shelf_book(make_shelf_book(book_id="2002"), None)
+
+    norm.apply_readinfo(book, make_readinfo())
+
+    assert book.readStartTime == norm.ts_to_str(1747328990)
+
+
+def test_my_rating_prefers_book_level_review() -> None:
+    """我的评分优先取整本书评的 star，并统一成 0-10 分（3 星 → 6）。"""
+    chapter_review = make_review(review_id="r_1")
+    chapter_review["review"]["star"] = 3
+    book_review = make_review(review_id="r_2", chapter_uid=0)
+    book_review["review"]["star"] = 5
+
+    assert norm.my_rating_from_reviews([chapter_review, book_review]) == 10
+    assert norm.my_rating_from_reviews([chapter_review]) == 6
+    assert norm.my_rating_from_reviews([make_review()]) is None

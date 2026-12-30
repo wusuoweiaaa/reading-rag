@@ -138,6 +138,24 @@ def make_readinfo(
     }
 
 
+def make_bookinfo(
+    intro: str = "一本书的简介",
+    rating: int | None = 951,
+) -> dict[str, Any]:
+    """构造 /book/info 的汇总记录（weread_bookinfo.json 的单本值）。
+
+    rating 是接口口径（0-1000），normalize 时会 ÷100 转 0-10 分。
+    """
+    return {
+        "intro": intro,
+        "rating": rating,
+        "ratingCount": 120,
+        "isbn": "9787530869581",
+        "publisher": "测试出版社",
+        "wordCount": 120000,
+    }
+
+
 def make_stats_raw() -> dict[str, Any]:
     """构造 weread_stats.json 内容（时间戳对应北京时间 2025-01-01/02、2026-01-01）。"""
     return {
@@ -169,6 +187,10 @@ def make_book(
     last_read_time: str | None = "2023-11-15 06:13",
     read_seconds: int | None = None,
     read_days: int | None = None,
+    read_start_time: str | None = None,
+    intro: str | None = None,
+    rating: int | None = None,
+    my_rating: int | None = None,
 ) -> dict[str, Any]:
     """构造 data/books.json 里的一条记录。"""
     return {
@@ -193,6 +215,10 @@ def make_book(
         "lastReadTime": last_read_time,
         "readSeconds": read_seconds,
         "readDays": read_days,
+        "readStartTime": read_start_time,
+        "intro": intro,
+        "rating": rating,
+        "myRating": my_rating,
         "highlightCount": highlight_count,
         "thoughtCount": thought_count,
         "chapterCount": 1,
