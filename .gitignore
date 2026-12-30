@@ -18,6 +18,7 @@ weread_synckeys.json
 weread_stats.json
 weread_shelf.json
 weread_readinfo.json
+weread_bookinfo.json
 data/
 logs/
 chroma_db/

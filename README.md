@@ -102,7 +102,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 #    .env（WEREAD_API_KEY / NOTION_TOKEN）
 #    data/notion_ids.json（已有库/统计页 id；没有就先跑 NOTION_PARENT_PAGE_ID=... uv run python notion_setup.py）
 #    data/notion_map.json（已发布 pageId 映射；还没发布过可不放）
-#    可选：weread_synckeys.json / weread_shelf.json / weread_stats.json / weread_readinfo.json / weread_raw_json/
+#    可选：weread_synckeys.json / weread_shelf.json / weread_stats.json / weread_readinfo.json / weread_bookinfo.json / weread_raw_json/
 #    ⚠️ 游标和 raw 要么一起拷，要么都别拷（只拷游标会误判「未变化」而跳过）
 
 # 3. 安装定时任务（root 用系统级 systemd；普通用户用 --user；没有 systemd 则写 cron）
