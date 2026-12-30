@@ -284,6 +284,7 @@ def test_publish_books_prints_progress_index(tmp_path: Path, capsys: Any) -> Non
     output = capsys.readouterr().out
     assert "(1/2)" in output
     assert "(2/2)" in output
+    assert "已用" in output
 
 
 def test_publish_books_dry_run_does_not_call_notion(tmp_path: Path) -> None:

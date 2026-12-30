@@ -11,6 +11,7 @@
 
 import argparse
 import os
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -107,6 +108,22 @@ def load_dataset(data_dir: Path) -> dict[str, Any] | None:
     }
 
 
+def _elapsed_text(started: float) -> str:
+    """从开始到现在经过的时间（形如 42秒 / 1分23秒）。
+
+    Args:
+        started: ``time.monotonic()`` 记下的起点。
+
+    Returns:
+        可读时长字符串。
+    """
+    seconds = int(time.monotonic() - started)
+    if seconds < 60:
+        return f"{seconds}秒"
+    minutes, remainder = divmod(seconds, 60)
+    return f"{minutes}分{remainder:02d}秒"
+
+
 def _now_text() -> str:
     """当前北京时间字符串（写进状态文件用）。"""
     return datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S")
@@ -200,6 +217,7 @@ def publish_books(
     # 年份 的 select 值必须与选项名一致（选项名里带数量），所以整份数据集算一次映射
     year_names = year_name_map(dataset["books"])
     total = len(books)
+    started = time.monotonic()
     for index, book in enumerate(books, start=1):
         book_id = str(book.get("bookId") or "")
         title = book.get("title") or "未知书名"
@@ -225,13 +243,15 @@ def publish_books(
             continue
         if options.dry_run:
             counters[action] += 1
-            print(f"  [dry-run] {action} 《{title}》({index}/{total})")
+            elapsed = _elapsed_text(started)
+            print(f"  [dry-run] {action} 《{title}》({index}/{total}) 已用 {elapsed}")
             continue
         try:
             page_id = _apply_book(client, options, entry, page)
         except NOTION_ERRORS as error:
             counters["failed"] += 1
-            print(f"  ❌ 《{title}》 失败 ({index}/{total}): {error}")
+            elapsed = _elapsed_text(started)
+            print(f"  ❌ 《{title}》 失败 ({index}/{total}) 已用 {elapsed}: {error}")
             continue
         state[book_id] = {
             "pageId": page_id,
@@ -241,7 +261,11 @@ def publish_books(
         }
         write_json_atomic(options.map_path, state, indent=2)
         counters[action] += 1
-        print(f"  {'🆕' if action == 'created' else '✏️'} 《{title}》 {action} ({index}/{total})")
+        elapsed = _elapsed_text(started)
+        print(
+            f"  {'🆕' if action == 'created' else '✏️'} 《{title}》 {action}"
+            f" ({index}/{total}) 已用 {elapsed}"
+        )
     return counters
 
 
