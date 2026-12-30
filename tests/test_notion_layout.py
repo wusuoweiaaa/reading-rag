@@ -268,7 +268,8 @@ def test_build_book_blocks_renders_summary_toc_and_expanded_first_chapter() -> N
 
     callout = blocks[3]
     assert callout["type"] == "callout"
-    assert _block_text(callout) == "💭 我的想法"
+    # callout 已经有 💭 图标，文本里不再加 💭
+    assert _block_text(callout) == "我的想法"
     children = callout["callout"]["children"]
     assert [child["type"] for child in children] == ["quote"]
     assert _block_text(children[0]) == "一条划线"
@@ -288,10 +289,10 @@ def test_build_book_blocks_puts_all_thoughts_above_highlight() -> None:
     )
 
     callout = blocks[3]["callout"]
-    assert callout["rich_text"][0]["text"]["content"] == "💭 第一个想法"
+    assert callout["rich_text"][0]["text"]["content"] == "第一个想法"
     children = callout["children"]
     assert [child["type"] for child in children] == ["paragraph", "quote"]
-    assert _block_text(children[0]) == "💭 第二个想法"
+    assert _block_text(children[0]) == "第二个想法"
     assert _block_text(children[1]) == "一条划线"
 
 
@@ -342,7 +343,7 @@ def test_build_book_blocks_renders_standalone_thought_without_abstract() -> None
     assert _block_text(heading) == "未分章"
     callout = blocks[3]
     assert callout["type"] == "callout"
-    assert _block_text(callout) == "💭 整本书评"
+    assert _block_text(callout) == "整本书评"
     assert callout["callout"]["children"] == []
 
 
@@ -378,7 +379,7 @@ def test_build_book_blocks_appends_timestamps_when_enabled() -> None:
     blocks = build_book_blocks(make_book(), [make_highlight()], [make_thought()], layout)
 
     callout = blocks[3]
-    assert _block_text(callout) == "💭 我的想法（2023-11-15 06:15）"
+    assert _block_text(callout) == "我的想法 ｜ 2023-11-15 06:15"
     quote = callout["callout"]["children"][0]
     assert _block_text(quote) == "一条划线\n—— 2023-11-15 06:13"
 

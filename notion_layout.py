@@ -710,20 +710,28 @@ def _highlight_text(highlight: dict[str, Any], layout: dict[str, Any]) -> str:
     return text
 
 
-def _thought_text(thought: dict[str, Any], layout: dict[str, Any]) -> str:
-    """想法的展示文本（可选带时间）。
+def _thought_text(
+    thought: dict[str, Any], layout: dict[str, Any], with_emoji: bool = True
+) -> str:
+    """想法的展示文本（可选带时间、可选带 💭 前缀）。
+
+    callout 已经有 💭 图标了，里面用 with_emoji=False 避免两个图标叠一起。
 
     Args:
         thought: 想法记录。
         layout: 布局配置。
+        with_emoji: 是否在开头加 💭。
 
     Returns:
         展示文本。
     """
     content = thought.get("content") or ""
-    text = f"💭 {content}" if content else "💭（无正文）"
+    text = content if content else "（无正文）"
+    if with_emoji:
+        text = f"💭 {text}"
     if layout.get("showTimestamps") and thought.get("createdAt"):
-        text = f"{text}（{thought['createdAt']}）"
+        suffix = f"（{thought['createdAt']}）" if with_emoji else f" ｜ {thought['createdAt']}"
+        text = f"{text}{suffix}"
     return text
 
 
@@ -760,12 +768,12 @@ def _chapter_item_blocks(item: dict[str, Any], layout: dict[str, Any]) -> list[d
     quote_children = [_text_block("quote", quote_text)] if quote_text else []
     # 多余的想法也排在划线之上：先看完自己的想法，再看原文
     extra_blocks = [
-        _text_block("paragraph", _thought_text(thought, layout))
+        _text_block("paragraph", _thought_text(thought, layout, with_emoji=False))
         for thought in with_content[1:]
     ]
     return [
         _callout_block(
-            _thought_text(with_content[0], layout),
+            _thought_text(with_content[0], layout, with_emoji=False),
             extra_blocks + quote_children,
         )
     ]
