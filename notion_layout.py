@@ -75,7 +75,6 @@ DEFAULT_LAYOUT: dict[str, Any] = {
     },
     "showCover": True,
     "showTimestamps": False,
-    "chapterChunkSize": 90,
 }
 
 # 书架页提示：linked view 只能手动插（Notion API 不能建视图）
@@ -164,26 +163,20 @@ def _text_block(block_type: str, text: str) -> dict[str, Any]:
     }
 
 
-def _heading_block(
-    text: str, children: list[dict[str, Any]] | None = None
-) -> dict[str, Any]:
-    """构造一级标题级 block（heading_2，字号大且加粗）。
-
-    传了 children 就是「可折叠标题」（Notion 的 toggleable heading），
-    不传就是普通标题（内容直接展开在下面）。
+def _heading_block(text: str) -> dict[str, Any]:
+    """构造一级标题 block（heading_2，字号大且加粗）。
 
     Args:
         text: 标题文本。
-        children: 可选的子 block 列表。
 
     Returns:
         Notion heading_2 block 对象。
     """
-    payload: dict[str, Any] = {"rich_text": rich_text(text)}
-    if children is not None:
-        payload["is_toggleable"] = True
-        payload["children"] = children
-    return {"object": "block", "type": "heading_2", "heading_2": payload}
+    return {
+        "object": "block",
+        "type": "heading_2",
+        "heading_2": {"rich_text": rich_text(text)},
+    }
 
 
 def _callout_block(
@@ -787,10 +780,8 @@ def build_book_blocks(
 ) -> list[dict[str, Any]]:
     """把一本书渲染成页面正文 blocks（概览 + 目录 + 每章 heading_2）。
 
-    章节标题用 heading_2（字号大且加粗）+ 可折叠；**第一章默认展开**（不用折叠标题）；
+    章节标题用 heading_2（字号大且加粗），内容全部直接展开（不做折叠）；
     顶部放 table_of_contents block，Notion 会自动生成可点击的章节跳转。
-    单章内容超过 ``chapterChunkSize`` 个 block 时拆成多个标题：这是为了不超过
-    Notion 每个 block 100 个 children 的限制。
 
     Args:
         book: data/books.json 里的一条记录。
@@ -822,10 +813,8 @@ def _chapter_blocks(
     thoughts: list[dict[str, Any]],
     layout: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """渲染所有章节的 blocks（第一章展开，其余章节是折叠标题 + 分块）。"""
-    chunk_size = max(1, int(layout.get("chapterChunkSize", 90)))
+    """渲染所有章节的 blocks：每章一个 heading_2 标题 + 内容全部展开。"""
     blocks: list[dict[str, Any]] = []
-    rendered_chapters = 0
     for chapter in group_chapters(highlights, thoughts):
         item_blocks: list[dict[str, Any]] = []
         for item in chapter["items"]:
@@ -834,21 +823,8 @@ def _chapter_blocks(
             continue
         uid = chapter.get("chapterUid")
         title = chapter.get("title") or ("未分章" if uid == NO_CHAPTER else f"章节 {uid}")
-        chunks = [
-            item_blocks[start : start + chunk_size]
-            for start in range(0, len(item_blocks), chunk_size)
-        ]
-        is_first_chapter = rendered_chapters == 0
-        for index, chunk in enumerate(chunks, start=1):
-            chunk_title = title if len(chunks) == 1 else f"{title} ({index}/{len(chunks)})"
-            expanded = is_first_chapter and index == 1
-            if expanded:
-                # 第一章默认展开：普通 heading_2，内容直接跟在后面
-                blocks.append(_heading_block(chunk_title))
-                blocks.extend(chunk)
-            else:
-                blocks.append(_heading_block(chunk_title, chunk))
-        rendered_chapters += 1
+        blocks.append(_heading_block(title))
+        blocks.extend(item_blocks)
     return blocks
 
 

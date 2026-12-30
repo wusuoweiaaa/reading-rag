@@ -22,6 +22,5 @@
     "readStartTime": "开始阅读时间"
   },
   "showCover": true,
-  "showTimestamps": false,
-  "chapterChunkSize": 90
+  "showTimestamps": false
 }

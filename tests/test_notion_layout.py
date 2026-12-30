@@ -296,7 +296,7 @@ def test_build_book_blocks_puts_all_thoughts_above_highlight() -> None:
     assert _block_text(children[1]) == "一条划线"
 
 
-def test_build_book_blocks_renders_later_chapters_as_foldable_headings() -> None:
+def test_build_book_blocks_expands_all_chapters() -> None:
     """第二章及以后用可折叠的 heading_2，备注 (2/2) 分块时同样折叠。"""
     layout = load_layout(None)
     highlights = [
@@ -317,9 +317,16 @@ def test_build_book_blocks_renders_later_chapters_as_foldable_headings() -> None
 
     headings = [block for block in blocks if block["type"] == "heading_2"]
     assert [_block_text(heading) for heading in headings] == ["第一章 开始", "第二章 继续"]
-    assert "children" not in headings[0]["heading_2"]
-    assert len(headings[1]["heading_2"]["children"]) == 1
-    assert headings[1]["heading_2"].get("is_toggleable") is True
+    # 所有章节都是直接展开的普通标题，没有可折叠的子块
+    assert all("children" not in heading["heading_2"] for heading in headings)
+    assert [block["type"] for block in blocks] == [
+        "paragraph",
+        "table_of_contents",
+        "heading_2",
+        "quote",
+        "heading_2",
+        "quote",
+    ]
 
 
 def test_build_book_blocks_renders_standalone_thought_without_abstract() -> None:
@@ -347,10 +354,9 @@ def test_build_book_blocks_renders_standalone_thought_without_abstract() -> None
     assert callout["callout"]["children"] == []
 
 
-def test_build_book_blocks_splits_large_chapters() -> None:
-    """单章内容超过 chapterChunkSize 时拆成多个标题块（避开 100 children 限制）。"""
+def test_build_book_blocks_expands_long_chapters_without_chunking() -> None:
+    """同一章内容很多时也不再拆块/折叠：一个标题后面直接跟所有条目。"""
     layout = load_layout(None)
-    layout["chapterChunkSize"] = 1
     highlights = [
         make_highlight(bookmark_id="h_1", text_range="1-10"),
         make_highlight(bookmark_id="h_2", mark_text="第二条划线", text_range="11-20"),
@@ -360,15 +366,14 @@ def test_build_book_blocks_splits_large_chapters() -> None:
         make_thought(review_id="t_2", content="第二个想法", text_range="11-20"),
     ]
 
-    blocks = build_book_blocks(make_book(highlight_count=2, thought_count=2), highlights, thoughts, layout)
+    blocks = build_book_blocks(
+        make_book(highlight_count=2, thought_count=2), highlights, thoughts, layout
+    )
 
     headings = [block for block in blocks if block["type"] == "heading_2"]
-    assert [_block_text(heading) for heading in headings] == [
-        "第一章 开始 (1/2)",
-        "第一章 开始 (2/2)",
-    ]
-    assert "children" not in headings[0]["heading_2"]
-    assert len(headings[1]["heading_2"]["children"]) == 1
+    assert [_block_text(heading) for heading in headings] == ["第一章 开始"]
+    callouts = [block for block in blocks if block["type"] == "callout"]
+    assert len(callouts) == 2
 
 
 def test_build_book_blocks_appends_timestamps_when_enabled() -> None:
