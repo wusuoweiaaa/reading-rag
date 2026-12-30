@@ -127,7 +127,11 @@ def update_blocks(
     """
     for block_id, block in zip(block_ids, blocks, strict=True):
         block_type = block["type"]
-        client.blocks.update(block_id=block_id, **{block_type: block[block_type]})
+        # blocks.update 不接受建块时用的 "type" 判别字段（如 image 的 file_upload），
+        # 带了会报：body.image.type should be not present
+        payload = dict(block[block_type])
+        payload.pop("type", None)
+        client.blocks.update(block_id=block_id, **{block_type: payload})
         pace.wait()
 
 

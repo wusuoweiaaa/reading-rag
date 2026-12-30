@@ -12,6 +12,7 @@ from notion_api import (
     list_children,
     load_env,
     replace_children,
+    update_blocks,
     upload_png,
 )
 
@@ -41,10 +42,11 @@ class FakeClient:
     def __init__(self) -> None:
         self.children_api = FakeChildrenApi()
         self.deleted: list[str] = []
+        self.updated: list[tuple[str, dict[str, Any]]] = []
         self.pages_created: list[dict[str, Any]] = []
         self.uploads: list[dict[str, Any]] = []
         self.blocks = types.SimpleNamespace(
-            children=self.children_api, delete=self._delete_block
+            children=self.children_api, delete=self._delete_block, update=self._update_block
         )
         self.pages = types.SimpleNamespace(create=self._create_page)
         self.file_uploads = types.SimpleNamespace(
@@ -55,6 +57,10 @@ class FakeClient:
 
     def _delete_block(self, block_id: str) -> dict[str, Any]:
         self.deleted.append(block_id)
+        return {"id": block_id}
+
+    def _update_block(self, block_id: str, **kwargs: Any) -> dict[str, Any]:
+        self.updated.append((block_id, kwargs))
         return {"id": block_id}
 
     def _create_page(self, **kwargs: Any) -> dict[str, Any]:
@@ -153,6 +159,32 @@ def test_load_env_reads_dotenv_file(tmp_path: Path, monkeypatch: Any) -> None:
     load_env(env_file)
 
     assert os.environ.get("NOTION_TOKEN") == "dummy-token"
+
+
+def test_update_blocks_strips_type_discriminator() -> None:
+    """更新 image 块时不能带 "type": "file_upload"（Notion 会报校验错误）。"""
+    client = FakeClient()
+    pace, _ = _peaceful_pace()
+    blocks = [
+        {
+            "object": "block",
+            "type": "image",
+            "image": {"type": "file_upload", "file_upload": {"id": "upload_1"}},
+        },
+        {
+            "object": "block",
+            "type": "paragraph",
+            "paragraph": {"rich_text": [{"type": "text", "text": {"content": "x"}}]},
+        },
+    ]
+
+    update_blocks(client, ["blk_1", "blk_2"], blocks, pace)
+
+    image_call = client.updated[0]
+    assert image_call[0] == "blk_1"
+    assert image_call[1] == {"image": {"file_upload": {"id": "upload_1"}}}
+    paragraph_call = client.updated[1]
+    assert paragraph_call[1]["paragraph"]["rich_text"][0]["text"]["content"] == "x"
 
 
 def test_upload_png_runs_create_and_send_only() -> None:
