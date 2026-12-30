@@ -154,7 +154,12 @@ def test_publish_books_creates_page_and_saves_map(tmp_path: Path) -> None:
         "type": "external",
         "external": {"url": "https://example.com/cover.jpg"},
     }
-    assert [child["type"] for child in created["children"]] == ["paragraph", "toggle"]
+    assert [child["type"] for child in created["children"]] == [
+        "paragraph",
+        "table_of_contents",
+        "heading_2",
+        "callout",
+    ]
     assert state["1001"]["pageId"] == "page_1"
     saved = json.loads(options.map_path.read_text(encoding="utf-8"))
     assert saved["1001"]["pageId"] == "page_1"

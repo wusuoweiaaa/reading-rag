@@ -243,8 +243,8 @@ def test_build_book_blocks_summary_for_no_notes_book() -> None:
     assert "已读完" in _block_text(finished[0])
 
 
-def test_build_book_blocks_renders_summary_and_chapter_toggle() -> None:
-    """页面正文 = 概览段落 + 一个章节 toggle（里面是引用和想法）。"""
+def test_build_book_blocks_renders_summary_toc_and_expanded_first_chapter() -> None:
+    """正文 = 概览 + 目录 + 第一章标题（默认展开）+ 框住想法与划线的 callout。"""
     layout = load_layout(None)
     blocks = build_book_blocks(
         make_book(reading_progress=50, highlight_count=1, thought_count=1),
@@ -259,17 +259,49 @@ def test_build_book_blocks_renders_summary_and_chapter_toggle() -> None:
     assert "阅读进度 50%" in summary
     assert "划线 1 条 · 想法 1 条" in summary
 
-    toggle = blocks[1]
-    assert toggle["type"] == "toggle"
-    assert _block_text(toggle) == "第一章 开始"
-    children = toggle["toggle"]["children"]
-    assert [child["type"] for child in children] == ["quote", "paragraph"]
+    assert blocks[1]["type"] == "table_of_contents"
+    heading = blocks[2]
+    assert heading["type"] == "heading_2"
+    assert _block_text(heading) == "第一章 开始"
+    # 第一章默认展开：普通标题（不带 children，不能折叠）
+    assert "children" not in heading["heading_2"]
+
+    callout = blocks[3]
+    assert callout["type"] == "callout"
+    assert _block_text(callout) == "💭 我的想法"
+    children = callout["callout"]["children"]
+    assert [child["type"] for child in children] == ["quote"]
     assert _block_text(children[0]) == "一条划线"
-    assert _block_text(children[1]) == "💭 我的想法"
+
+
+def test_build_book_blocks_renders_later_chapters_as_foldable_headings() -> None:
+    """第二章及以后用可折叠的 heading_2，备注 (2/2) 分块时同样折叠。"""
+    layout = load_layout(None)
+    highlights = [
+        make_highlight(bookmark_id="h_1", chapter_uid=10, chapter_idx=1, text_range="1-10"),
+        make_highlight(
+            bookmark_id="h_2",
+            chapter_uid=20,
+            chapter_idx=2,
+            chapter_title="第二章 继续",
+            mark_text="第二条划线",
+            text_range="21-30",
+        ),
+    ]
+
+    blocks = build_book_blocks(
+        make_book(highlight_count=2, thought_count=0), highlights, [], layout
+    )
+
+    headings = [block for block in blocks if block["type"] == "heading_2"]
+    assert [_block_text(heading) for heading in headings] == ["第一章 开始", "第二章 继续"]
+    assert "children" not in headings[0]["heading_2"]
+    assert len(headings[1]["heading_2"]["children"]) == 1
+    assert headings[1]["heading_2"].get("is_toggleable") is True
 
 
 def test_build_book_blocks_renders_standalone_thought_without_abstract() -> None:
-    """没有对应划线、也没有原文的想法：归到「未分章」并只渲染想法段落。"""
+    """没有对应划线、也没有原文的想法：归到「未分章」，用 callout 包住想法。"""
     blocks = build_book_blocks(
         make_book(highlight_count=0, thought_count=1),
         [],
@@ -285,17 +317,18 @@ def test_build_book_blocks_renders_standalone_thought_without_abstract() -> None
         load_layout(None),
     )
 
-    toggle = blocks[1]
-    assert _block_text(toggle) == "未分章"
-    children = toggle["toggle"]["children"]
-    assert [child["type"] for child in children] == ["paragraph"]
-    assert _block_text(children[0]) == "💭 整本书评"
+    heading = blocks[2]
+    assert _block_text(heading) == "未分章"
+    callout = blocks[3]
+    assert callout["type"] == "callout"
+    assert _block_text(callout) == "💭 整本书评"
+    assert callout["callout"]["children"] == []
 
 
 def test_build_book_blocks_splits_large_chapters() -> None:
-    """单章内容超过 chapterChunkSize 时拆成多个 toggle（避开 100 children 限制）。"""
+    """单章内容超过 chapterChunkSize 时拆成多个标题块（避开 100 children 限制）。"""
     layout = load_layout(None)
-    layout["chapterChunkSize"] = 2
+    layout["chapterChunkSize"] = 1
     highlights = [
         make_highlight(bookmark_id="h_1", text_range="1-10"),
         make_highlight(bookmark_id="h_2", mark_text="第二条划线", text_range="11-20"),
@@ -307,12 +340,13 @@ def test_build_book_blocks_splits_large_chapters() -> None:
 
     blocks = build_book_blocks(make_book(highlight_count=2, thought_count=2), highlights, thoughts, layout)
 
-    toggles = [block for block in blocks if block["type"] == "toggle"]
-    assert [_block_text(toggle) for toggle in toggles] == [
+    headings = [block for block in blocks if block["type"] == "heading_2"]
+    assert [_block_text(heading) for heading in headings] == [
         "第一章 开始 (1/2)",
         "第一章 开始 (2/2)",
     ]
-    assert all(len(toggle["toggle"]["children"]) <= 2 for toggle in toggles)
+    assert "children" not in headings[0]["heading_2"]
+    assert len(headings[1]["heading_2"]["children"]) == 1
 
 
 def test_build_book_blocks_appends_timestamps_when_enabled() -> None:
@@ -322,9 +356,10 @@ def test_build_book_blocks_appends_timestamps_when_enabled() -> None:
 
     blocks = build_book_blocks(make_book(), [make_highlight()], [make_thought()], layout)
 
-    children = blocks[1]["toggle"]["children"]
-    assert _block_text(children[0]) == "一条划线\n—— 2023-11-15 06:13"
-    assert _block_text(children[1]) == "💭 我的想法（2023-11-15 06:15）"
+    callout = blocks[3]
+    assert _block_text(callout) == "💭 我的想法（2023-11-15 06:15）"
+    quote = callout["callout"]["children"][0]
+    assert _block_text(quote) == "一条划线\n—— 2023-11-15 06:13"
 
 
 def test_build_stats_blocks_renders_overview_years_and_image() -> None:

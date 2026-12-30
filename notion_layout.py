@@ -164,20 +164,62 @@ def _text_block(block_type: str, text: str) -> dict[str, Any]:
     }
 
 
-def _toggle_block(text: str, children: list[dict[str, Any]]) -> dict[str, Any]:
-    """构造一个 toggle block（章节容器）。
+def _heading_block(
+    text: str, children: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """构造一级标题级 block（heading_2，字号大且加粗）。
+
+    传了 children 就是「可折叠标题」（Notion 的 toggleable heading），
+    不传就是普通标题（内容直接展开在下面）。
 
     Args:
-        text: toggle 标题。
-        children: 子 block 列表。
+        text: 标题文本。
+        children: 可选的子 block 列表。
 
     Returns:
-        Notion toggle block 对象。
+        Notion heading_2 block 对象。
+    """
+    payload: dict[str, Any] = {"rich_text": rich_text(text)}
+    if children is not None:
+        payload["is_toggleable"] = True
+        payload["children"] = children
+    return {"object": "block", "type": "heading_2", "heading_2": payload}
+
+
+def _callout_block(
+    text: str, children: list[dict[str, Any]], emoji: str = "💭"
+) -> dict[str, Any]:
+    """构造 callout block（带底色和图标的框，用于把想法和它对应划线框在一起）。
+
+    Args:
+        text: 框内第一行文本（想法正文）。
+        children: 框内的子 block（通常是划线 quote）。
+        emoji: 图标 emoji。
+
+    Returns:
+        Notion callout block 对象。
     """
     return {
         "object": "block",
-        "type": "toggle",
-        "toggle": {"rich_text": rich_text(text), "children": children},
+        "type": "callout",
+        "callout": {
+            "rich_text": rich_text(text),
+            "icon": {"type": "emoji", "emoji": emoji},
+            "children": children,
+        },
+    }
+
+
+def table_of_contents_block() -> dict[str, Any]:
+    """构造目录 block（Notion 会自动按页面标题生成可点击的跳转目录）。
+
+    Returns:
+        Notion table_of_contents block 对象。
+    """
+    return {
+        "object": "block",
+        "type": "table_of_contents",
+        "table_of_contents": {"color": "default"},
     }
 
 
@@ -688,6 +730,8 @@ def _thought_text(thought: dict[str, Any], layout: dict[str, Any]) -> str:
 def _chapter_item_blocks(item: dict[str, Any], layout: dict[str, Any]) -> list[dict[str, Any]]:
     """把一个条目（划线 + 挂在下面的想法）渲染成 blocks。
 
+    有想法时用 callout 把「想法 + 对应划线」框在一起；只有划线时还是普通 quote。
+
     Args:
         item: group_chapters 返回的 item。
         layout: 布局配置。
@@ -695,21 +739,35 @@ def _chapter_item_blocks(item: dict[str, Any], layout: dict[str, Any]) -> list[d
     Returns:
         block 列表。
     """
-    blocks: list[dict[str, Any]] = []
     highlight = item["highlight"]
     thoughts = item["thoughts"]
+    quote_text = ""
     if highlight is not None:
-        blocks.append(_text_block("quote", _highlight_text(highlight, layout)))
+        quote_text = _highlight_text(highlight, layout)
     else:
         # 没有对应划线：用第一条想法自带的原文当引用
         for thought in thoughts:
             if thought.get("abstract"):
-                blocks.append(_text_block("quote", thought["abstract"]))
+                quote_text = str(thought["abstract"])
                 break
-    for thought in thoughts:
-        if thought.get("content"):
-            blocks.append(_text_block("paragraph", _thought_text(thought, layout)))
-    return blocks
+
+    with_content = [thought for thought in thoughts if thought.get("content")]
+    if not with_content:
+        if not quote_text:
+            return []
+        return [_text_block("quote", quote_text)]
+
+    quote_children = [_text_block("quote", quote_text)] if quote_text else []
+    extra_blocks = [
+        _text_block("paragraph", _thought_text(thought, layout))
+        for thought in with_content[1:]
+    ]
+    return [
+        _callout_block(
+            _thought_text(with_content[0], layout),
+            quote_children + extra_blocks,
+        )
+    ]
 
 
 def build_book_blocks(
@@ -718,10 +776,12 @@ def build_book_blocks(
     thoughts: list[dict[str, Any]],
     layout: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """把一本书渲染成页面正文 blocks（概览 + 每章一个 toggle）。
+    """把一本书渲染成页面正文 blocks（概览 + 目录 + 每章 heading_2）。
 
-    单章内容超过 ``chapterChunkSize`` 个 block 时会拆成多个 toggle；
-    这是为了不超过 Notion 每个 block 100 个 children 的限制。
+    章节标题用 heading_2（字号大且加粗）+ 可折叠；**第一章默认展开**（不用折叠标题）；
+    顶部放 table_of_contents block，Notion 会自动生成可点击的章节跳转。
+    单章内容超过 ``chapterChunkSize`` 个 block 时拆成多个标题：这是为了不超过
+    Notion 每个 block 100 个 children 的限制。
 
     Args:
         book: data/books.json 里的一条记录。
@@ -740,8 +800,23 @@ def build_book_blocks(
         f"划线 {book.get('highlightCount', 0)} 条 · 想法 {book.get('thoughtCount', 0)} 条"
     )
     blocks: list[dict[str, Any]] = [_text_block("paragraph", summary)]
-    chunk_size = max(1, int(layout.get("chapterChunkSize", 90)))
+    chapter_blocks = _chapter_blocks(highlights, thoughts, layout)
+    if not chapter_blocks:
+        return blocks
+    blocks.append(table_of_contents_block())
+    blocks.extend(chapter_blocks)
+    return blocks
 
+
+def _chapter_blocks(
+    highlights: list[dict[str, Any]],
+    thoughts: list[dict[str, Any]],
+    layout: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """渲染所有章节的 blocks（第一章展开，其余章节是折叠标题 + 分块）。"""
+    chunk_size = max(1, int(layout.get("chapterChunkSize", 90)))
+    blocks: list[dict[str, Any]] = []
+    rendered_chapters = 0
     for chapter in group_chapters(highlights, thoughts):
         item_blocks: list[dict[str, Any]] = []
         for item in chapter["items"]:
@@ -754,9 +829,17 @@ def build_book_blocks(
             item_blocks[start : start + chunk_size]
             for start in range(0, len(item_blocks), chunk_size)
         ]
+        is_first_chapter = rendered_chapters == 0
         for index, chunk in enumerate(chunks, start=1):
-            toggle_title = title if len(chunks) == 1 else f"{title} ({index}/{len(chunks)})"
-            blocks.append(_toggle_block(toggle_title, chunk))
+            chunk_title = title if len(chunks) == 1 else f"{title} ({index}/{len(chunks)})"
+            expanded = is_first_chapter and index == 1
+            if expanded:
+                # 第一章默认展开：普通 heading_2，内容直接跟在后面
+                blocks.append(_heading_block(chunk_title))
+                blocks.extend(chunk)
+            else:
+                blocks.append(_heading_block(chunk_title, chunk))
+        rendered_chapters += 1
     return blocks
 
 
