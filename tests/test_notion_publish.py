@@ -428,11 +428,12 @@ def test_ensure_database_schema_adds_missing_and_fixes_types(tmp_path: Path) -> 
     class FakeSchemaClient:
         def __init__(self) -> None:
             wanted = {
-                name: {"type": next(iter(schema.keys()))}
+                name: {"type": tool, tool: config}
                 for name, schema in database_properties(layout).items()
+                for tool, config in schema.items()
             }
-            wanted.pop(names["progressBar"])  # 模拟新列还没建
-            wanted[names["year"]] = {"type": "number"}  # 模拟旧的 number 年份列
+            wanted.pop(names["readTime"])  # 模拟新列还没建
+            wanted[names["year"]] = {"type": "number", "number": {}}  # 模拟旧的 number 年份列
             self.properties = wanted
             self.patches: list[dict[str, Any]] = []
             self.databases = types.SimpleNamespace(retrieve=self._retrieve)
@@ -454,7 +455,7 @@ def test_ensure_database_schema_adds_missing_and_fixes_types(tmp_path: Path) -> 
 
     added, fixed = ensure_database_schema(client, "db_1", layout)
 
-    assert added == [names["progressBar"]]
+    assert added == [names["readTime"]]
     assert fixed == [names["year"]]
 
 

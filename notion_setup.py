@@ -134,9 +134,7 @@ def fix_property_types(client: Any, database_id: str, layout: dict[str, Any]) ->
     patch: dict[str, Any] = {}
     fixed: list[str] = []
     for name, schema in wanted.items():
-        current = existing.get(name) or {}
-        wanted_type = next(iter(schema.keys()))
-        if current.get("type") == wanted_type:
+        if _schema_signature(existing.get(name) or {}) == _schema_signature(schema):
             continue
         patch[name] = schema
         fixed.append(name)
@@ -144,6 +142,25 @@ def fix_property_types(client: Any, database_id: str, layout: dict[str, Any]) ->
         return []
     client.request(f"databases/{database_id}", "PATCH", body={"properties": patch})
     return fixed
+
+
+def _schema_signature(property_schema: dict[str, Any]) -> tuple[str, str]:
+    """取列定义的「类型 + 格式」签名，用来判断已存在的列是否和 layout 一致。
+
+    Notion 返回的列会带 type 字段，如 ``{"type": "number", "number": {"format": "percent"}}``；
+    layout 里的 schema 没有 type，两者都要能算出同一个签名。
+
+    Args:
+        property_schema: Notion 属性 schema（或 layout 里的 schema）。
+
+    Returns:
+        (类型, format) 两项签名。
+    """
+    tool = property_schema.get("type") or next(iter(property_schema), "")
+    config = property_schema.get(tool)
+    if not isinstance(config, dict):
+        return tool, ""
+    return tool, str(config.get("format") or "")
 
 
 def add_missing_properties(client: Any, database_id: str, layout: dict[str, Any]) -> list[str]:

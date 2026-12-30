@@ -168,7 +168,6 @@ def test_add_missing_properties_patches_only_missing_columns() -> None:
             names["status"],
             names["year"],
             names["readTime"],
-            names["progressBar"],
         ]
     )
     path, method, body = client.patched[0]
@@ -211,10 +210,11 @@ def test_fix_property_types_patches_number_year_to_select() -> None:
     layout = load_layout(None)
     names = layout["properties"]
     properties = {
-        name: {"type": next(iter(schema.keys()))}
+        name: {"type": tool, tool: config}
         for name, schema in database_properties(layout).items()
+        for tool, config in schema.items()
     }
-    properties[names["year"]] = {"type": "number"}
+    properties[names["year"]] = {"type": "number", "number": {}}
     client = FakeTypeClient(properties)
 
     fixed = fix_property_types(client, "db_1", layout)
@@ -230,8 +230,9 @@ def test_fix_property_types_noop_when_types_match() -> None:
     """类型都对时不发请求。"""
     layout = load_layout(None)
     properties = {
-        name: {"type": next(iter(schema.keys()))}
+        name: {"type": tool, tool: config}
         for name, schema in database_properties(layout).items()
+        for tool, config in schema.items()
     }
     client = FakeTypeClient(properties)
 

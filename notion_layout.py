@@ -32,12 +32,6 @@ YEAR_OTHER = "其他年份"
 # 年份选项的序号前缀：Notion 分组按选项名字母序排，加序号后字母序 = 年份倒序
 YEAR_RANK_SYMBOLS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 
-# 进度条字符（10 格）：█ 已读（绿） + ░ 未读（灰）。
-# 细横线（━/─）在卡片里太细几乎看不出绿色，所以用满格方块。
-PROGRESS_BAR_WIDTH = 10
-PROGRESS_BAR_FILLED = "█"
-PROGRESS_BAR_EMPTY = "░"
-
 # 热力图配色：GitHub 绿，等级 0-4（无阅读 / <15 分钟 / <30 分钟 / <60 分钟 / >=60 分钟）
 HEATMAP_COLORS: list[tuple[int, int, int]] = [
     (235, 237, 240),
@@ -67,8 +61,7 @@ DEFAULT_LAYOUT: dict[str, Any] = {
         "status": "状态",
         "year": "年份",
         "readTime": "阅读时长",
-                "progress": "阅读进度",
-        "progressBar": "进度条",
+        "progress": "阅读进度",
         "highlightCount": "划线数",
         "thoughtCount": "想法数",
         "lastNoteTime": "最近笔记时间",
@@ -300,42 +293,19 @@ def read_time_text(book: dict[str, Any]) -> str:
     return format_duration(seconds)
 
 
-def progress_bar_rich_text(book: dict[str, Any]) -> list[dict[str, Any]]:
-    """拼进度条：百分数在前，后面是已读绿色、未读灰色的横线。
-
-    Notion 的 number 字段没法显示成条，所以卡片上靠 rich_text 模拟（如
-    ``65% ━━━━━━━━────``）。进度未知时返回一段空文本（Notion 不接受空数组）。
+def progress_fraction(book: dict[str, Any]) -> float | None:
+    """阅读进度转成 0~1 的小数（Notion 的百分比格式会自动×100 显示）。
 
     Args:
         book: data/books.json 里的一条记录。
 
     Returns:
-        Notion rich_text 数组。
+        0~1 的小数；进度未知时返回 None。
     """
     progress = book.get("readingProgress")
     if progress is None:
-        return rich_text("")
-    clamped = max(0, min(100, int(progress)))
-    # 用 +0.5 而不是 round()：round(6.5) 在 Python 里会变 6，进度条会少一格
-    filled = min(PROGRESS_BAR_WIDTH, int(clamped / 100 * PROGRESS_BAR_WIDTH + 0.5))
-    segments: list[dict[str, Any]] = [{"type": "text", "text": {"content": f"{clamped}% "}}]
-    if filled:
-        segments.append(
-            {
-                "type": "text",
-                "text": {"content": PROGRESS_BAR_FILLED * filled},
-                "annotations": {"color": "green"},
-            }
-        )
-    if filled < PROGRESS_BAR_WIDTH:
-        segments.append(
-            {
-                "type": "text",
-                "text": {"content": PROGRESS_BAR_EMPTY * (PROGRESS_BAR_WIDTH - filled)},
-                "annotations": {"color": "gray"},
-            }
-        )
-    return segments
+        return None
+    return round(max(0, min(100, int(progress))) / 100, 4)
 
 
 def year_counts(books: list[dict[str, Any]]) -> dict[int, int]:
@@ -465,8 +435,8 @@ def database_properties(layout: dict[str, Any]) -> dict[str, Any]:
         # 年份用 select 而不是 number：Notion 只允许 select/文本/日期等类型做分组
         names["year"]: {"select": {"options": []}},
         names["readTime"]: {"rich_text": {}},
-        names["progress"]: {"number": {"format": "number"}},
-        names["progressBar"]: {"rich_text": {}},
+        # 百分比格式：写入 0~1，Notion 显示 65%；配合「显示为：条形」就是原生进度条
+        names["progress"]: {"number": {"format": "percent"}},
         names["highlightCount"]: {"number": {"format": "number"}},
         names["thoughtCount"]: {"number": {"format": "number"}},
         names["lastNoteTime"]: {"date": {}},
@@ -517,8 +487,7 @@ def page_properties(
         names["status"]: {"select": {"name": status}},
         names["year"]: {"select": {"name": year_text} if year_text else None},
         names["readTime"]: {"rich_text": rich_text(read_time_text(book))},
-        names["progress"]: {"number": book.get("readingProgress")},
-        names["progressBar"]: {"rich_text": progress_bar_rich_text(book)},
+        names["progress"]: {"number": progress_fraction(book)},
         names["highlightCount"]: {"number": book.get("highlightCount", 0)},
         names["thoughtCount"]: {"number": book.get("thoughtCount", 0)},
         names["lastNoteTime"]: {"date": None},

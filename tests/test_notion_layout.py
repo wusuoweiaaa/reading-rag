@@ -32,7 +32,7 @@ from notion_layout import (
     load_layout,
     page_cover,
     page_properties,
-    progress_bar_rich_text,
+    progress_fraction,
     read_time_text,
     render_heatmap_png,
     rich_text,
@@ -91,7 +91,7 @@ def test_database_properties_use_layout_names() -> None:
     assert properties[names["title"]] == {"title": {}}
     assert properties[names["author"]] == {"rich_text": {}}
     assert properties[names["categories"]]["multi_select"] == {"options": []}
-    assert properties[names["progress"]] == {"number": {"format": "number"}}
+    assert properties[names["progress"]] == {"number": {"format": "percent"}}
     assert properties[names["lastNoteTime"]] == {"date": {}}
     assert properties[names["finishReading"]] == {"checkbox": {}}
     assert properties[names["lastReadTime"]] == {"date": {}}
@@ -118,7 +118,7 @@ def test_page_properties_maps_book_fields() -> None:
         {"name": "文学"},
         {"name": "技术"},
     ]
-    assert properties[names["progress"]] == {"number": 77}
+    assert properties[names["progress"]] == {"number": 0.77}
     assert properties[names["highlightCount"]] == {"number": 3}
     assert properties[names["thoughtCount"]] == {"number": 4}
     assert properties[names["lastNoteTime"]] == {
@@ -429,7 +429,7 @@ def test_database_properties_declare_bookshelf_columns() -> None:
         "select": {"options": [{"name": "已读"}, {"name": "在读"}, {"name": "想读"}]}
     }
     assert properties[names["year"]] == {"select": {"options": []}}
-    assert properties[names["progressBar"]] == {"rich_text": {}}
+    assert properties[names["progress"]] == {"number": {"format": "percent"}}
     assert properties[names["readTime"]] == {"rich_text": {}}
 
 
@@ -469,25 +469,12 @@ def test_book_year_prefers_last_read_time_then_note_time() -> None:
     assert book_year(make_book(last_read_time=None, last_note_time=None)) is None
 
 
-def test_progress_bar_rich_text_fills_green_and_grays_the_rest() -> None:
-    """65% → 百分数在前 + 7 格绿 + 3 格灰（总宽 10 格）。"""
-    segments = progress_bar_rich_text(make_book(reading_progress=65))
-
-    assert [seg["text"]["content"] for seg in segments] == ["65% ", "███████", "░░░"]
-    assert segments[1]["annotations"] == {"color": "green"}
-    assert segments[2]["annotations"] == {"color": "gray"}
-    assert segments[0].get("annotations") is None
-
-
-def test_progress_bar_rich_text_handles_zero_and_full() -> None:
-    """0% 只有灰格，100% 只有绿格，未知进度返回空文本。"""
-    zero_segments = progress_bar_rich_text(make_book(reading_progress=0))
-    full_segments = progress_bar_rich_text(make_book(reading_progress=100))
-    unknown_segments = progress_bar_rich_text(make_book(reading_progress=None))
-
-    assert [seg["text"]["content"] for seg in zero_segments] == ["0% ", "░" * 10]
-    assert [seg["text"]["content"] for seg in full_segments] == ["100% ", "█" * 10]
-    assert unknown_segments == rich_text("")
+def test_progress_fraction_maps_percent_to_zero_one() -> None:
+    """进度转 0~1 小数（Notion 百分比格式会再 ×100），未知回 None。"""
+    assert progress_fraction(make_book(reading_progress=65)) == 0.65
+    assert progress_fraction(make_book(reading_progress=100)) == 1.0
+    assert progress_fraction(make_book(reading_progress=0)) == 0.0
+    assert progress_fraction(make_book(reading_progress=None)) is None
 
 
 def test_read_time_text_formats_seconds_and_skips_missing() -> None:
@@ -515,10 +502,7 @@ def test_page_properties_include_bookshelf_columns() -> None:
     }
     assert properties[names["status"]] == {"select": {"name": "在读"}}
     assert properties[names["year"]] == {"select": {"name": "2023"}}
-    bar_text = "".join(
-        seg["text"]["content"] for seg in properties[names["progressBar"]]["rich_text"]
-    )
-    assert bar_text == "50% █████░░░░░"
+    assert properties[names["progress"]] == {"number": 0.5}
     assert properties[names["readTime"]]["rich_text"][0]["text"]["content"] == (
         "2 小时 28 分钟"
     )
