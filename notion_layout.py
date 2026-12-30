@@ -758,6 +758,7 @@ def _chapter_item_blocks(item: dict[str, Any], layout: dict[str, Any]) -> list[d
         return [_text_block("quote", quote_text)]
 
     quote_children = [_text_block("quote", quote_text)] if quote_text else []
+    # 多余的想法也排在划线之上：先看完自己的想法，再看原文
     extra_blocks = [
         _text_block("paragraph", _thought_text(thought, layout))
         for thought in with_content[1:]
@@ -765,7 +766,7 @@ def _chapter_item_blocks(item: dict[str, Any], layout: dict[str, Any]) -> list[d
     return [
         _callout_block(
             _thought_text(with_content[0], layout),
-            quote_children + extra_blocks,
+            extra_blocks + quote_children,
         )
     ]
 

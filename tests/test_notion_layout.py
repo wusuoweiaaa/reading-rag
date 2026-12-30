@@ -274,6 +274,27 @@ def test_build_book_blocks_renders_summary_toc_and_expanded_first_chapter() -> N
     assert _block_text(children[0]) == "一条划线"
 
 
+def test_build_book_blocks_puts_all_thoughts_above_highlight() -> None:
+    """同一条划线挂多条想法：所有想法都排在划线之上。"""
+    layout = load_layout(None)
+    highlights = [make_highlight()]
+    thoughts = [
+        make_thought(review_id="t_1", content="第一个想法", text_range="1-10"),
+        make_thought(review_id="t_2", content="第二个想法", text_range="1-10"),
+    ]
+
+    blocks = build_book_blocks(
+        make_book(highlight_count=1, thought_count=2), highlights, thoughts, layout
+    )
+
+    callout = blocks[3]["callout"]
+    assert callout["rich_text"][0]["text"]["content"] == "💭 第一个想法"
+    children = callout["children"]
+    assert [child["type"] for child in children] == ["paragraph", "quote"]
+    assert _block_text(children[0]) == "💭 第二个想法"
+    assert _block_text(children[1]) == "一条划线"
+
+
 def test_build_book_blocks_renders_later_chapters_as_foldable_headings() -> None:
     """第二章及以后用可折叠的 heading_2，备注 (2/2) 分块时同样折叠。"""
     layout = load_layout(None)
