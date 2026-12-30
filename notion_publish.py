@@ -108,6 +108,15 @@ def load_dataset(data_dir: Path) -> dict[str, Any] | None:
     }
 
 
+def _stamp() -> str:
+    """当前北京时间 HH:MM:SS，给日志打时间点用。
+
+    Returns:
+        时间字符串。
+    """
+    return datetime.now(CST).strftime("%H:%M:%S")
+
+
 def _elapsed_text(started: float) -> str:
     """从开始到现在经过的时间（形如 42秒 / 1分23秒）。
 
@@ -344,7 +353,7 @@ def publish_stats(
         and entry.get("pageId") == page_id
         and entry.get("blocksHash") == blocks_hash
     ):
-        print("⏭️  阅读统计页未变化")
+        print(f"⏭️  阅读统计页未变化  [{_stamp()}]")
         return "skipped"
 
     replace_children(client, page_id, blocks, options.pace)
@@ -354,7 +363,7 @@ def publish_stats(
         "updatedAt": _now_text(),
     }
     write_json_atomic(options.map_path, state, indent=2)
-    print("✏️  阅读统计页已更新")
+    print(f"✏️  阅读统计页已更新  [{_stamp()}]")
     return "updated"
 
 
@@ -408,7 +417,7 @@ def publish_bookshelf(
         and entry.get("contentKey") == content_key
         and len(block_ids) == len(summary_blocks)
     ):
-        print("⏭️  书架页未变化")
+        print(f"⏭️  书架页未变化  [{_stamp()}]")
         return "skipped"
 
     upload_id = _heatmap_upload(client, png, heatmap_hash, options, state)
@@ -436,7 +445,7 @@ def publish_bookshelf(
         "updatedAt": _now_text(),
     }
     write_json_atomic(options.map_path, state, indent=2)
-    print("✏️  书架页已更新")
+    print(f"✏️  书架页已更新  [{_stamp()}]")
     return "updated"
 
 
@@ -624,22 +633,24 @@ def main() -> None:
         if fixed:
             print(f"✅ 已修正列类型: {', '.join(fixed)}")
 
-    print("📤 发布书籍页面...")
+    print(f"📤 发布书籍页面... [{_stamp()}]")
     counters = publish_books(client, dataset, options, state)
     print(
         f"   新建 {counters['created']}，更新 {counters['updated']}，"
-        f"跳过 {counters['skipped']}，失败 {counters['failed']}"
+        f"跳过 {counters['skipped']}，失败 {counters['failed']}  [{_stamp()}]"
     )
     if not args.skip_stats:
+        print(f"📊 发布阅读统计页... [{_stamp()}]")
         publish_stats(client, dataset, stats if isinstance(stats, dict) else None, options, state)
     if not args.skip_bookshelf:
+        print(f"📚 发布书架页... [{_stamp()}]")
         publish_bookshelf(
             client, dataset, stats if isinstance(stats, dict) else None, options, state
         )
     if not args.dry_run:
         year_names = sync_year_options(client, dataset, options, state)
         if year_names:
-            print(f"🗓️  年份选项已按倒序同步: {' → '.join(year_names)}")
+            print(f"🗓️  年份选项已按倒序同步: {' → '.join(year_names)}  [{_stamp()}]")
 
 
 if __name__ == "__main__":

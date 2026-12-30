@@ -624,7 +624,7 @@ def build_stats(
 
 def normalize() -> None:
     """读取原始 json，生成 notes.json 和 data/ 下的分层数据。"""
-    print("📂 开始规整原始数据...\n")
+    print(f"📂 开始规整原始数据... [{datetime.now(CST).strftime('%H:%M:%S')}]\n")
     assets, duplicate_files = load_raw_assets(RAW_DIR)
     flat_notes, skipped, deduped = build_flat_notes(assets)
     write_json_atomic(OUTPUT_FILE, flat_notes, indent=2)
@@ -685,7 +685,7 @@ def normalize() -> None:
 
     bookmark_total = sum(1 for note in flat_notes if note["type"] == "划线")
     review_total = sum(1 for note in flat_notes if note["type"] == "笔记")
-    print("✅ 规整完成!")
+    print(f"✅ 规整完成! [{datetime.now(CST).strftime('%H:%M:%S')}]")
     print(f"   划线: {bookmark_total} 条")
     print(f"   笔记: {review_total} 条")
     print(f"   跳过(空文本): {skipped} 条")

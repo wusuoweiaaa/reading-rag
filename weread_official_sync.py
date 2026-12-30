@@ -54,6 +54,15 @@ FINGERPRINT_KEYS = (
 )
 
 
+def _stamp() -> str:
+    """当前时间 HH:MM:SS，给日志打时间点用。
+
+    Returns:
+        时间字符串。
+    """
+    return time.strftime("%H:%M:%S")
+
+
 def call_gateway(
     api_name: str, params: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -242,7 +251,7 @@ def sync_shelf(notebook_ids: set[str]) -> dict[str, Any] | None:
         str(book.get("bookId") or ""): book for book in previous.get("books") or []
     }
 
-    print("\n📚 抓取书架...")
+    print(f"\n📚 抓取书架... [{_stamp()}]")
     shelf_books = fetch_shelf()
     if shelf_books is None:
         print("   ⚠️ 书架接口失败，跳过")
@@ -329,7 +338,7 @@ def sync_bookinfo(
         if book_id and book_id not in notebook_ids:
             book_ids.append(book_id)
 
-    print("\n📖 抓取书籍简介与评分...")
+    print(f"\n📖 抓取书籍简介与评分... [{_stamp()}]")
     fetched_count = 0
     cached_count = 0
     result_books: dict[str, Any] = {}
@@ -434,7 +443,7 @@ def sync_readinfo(
         if book_id:
             shelf_by_id[book_id] = shelf_book
 
-    print("\n⏱️ 抓取单本阅读时长...")
+    print(f"\n⏱️ 抓取单本阅读时长... [{_stamp()}]")
     fetched_count = 0
     cached_count = 0
     result_books: dict[str, Any] = {}
@@ -729,7 +738,7 @@ def sync_all_notes(
     # 先清理历史遗留的重复文件(旧命名 {书名}.json 等)
     cleanup_duplicate_files()
 
-    print("🔄 获取有笔记的书籍列表...")
+    print(f"🔄 获取有笔记的书籍列表... [{_stamp()}]")
     books = fetch_notebooks()
     if not books:
         print("❌ 未能获取书籍列表,请检查 API Key 是否正确。")
@@ -822,7 +831,7 @@ def sync_all_notes(
         bookinfo = sync_bookinfo(books, shelf_books)
         write_json_atomic(BOOKINFO_FILE, bookinfo, indent=2)
 
-    print("\n📊 抓取阅读统计...")
+    print(f"\n📊 抓取阅读统计... [{_stamp()}]")
     stats = fetch_reading_stats()
     write_json_atomic(STATS_FILE, stats, indent=2)
     overall = stats.get("overall") or {}
@@ -834,7 +843,7 @@ def sync_all_notes(
     else:
         print("   ⚠️ 阅读统计为空,请检查 /readdata/detail 返回")
 
-    print(f"\n🎉 同步完成: 更新 {updated_books} 本,跳过 {skipped_books} 本(未变化)")
+    print(f"\n🎉 同步完成: 更新 {updated_books} 本,跳过 {skipped_books} 本(未变化) [{_stamp()}]")
     print(f"   原始数据 {SAVE_DIR}/,游标 {SYNCKEY_FILE},统计 {STATS_FILE},书架 {SHELF_FILE}")
     print(f"   单本时长 {READINFO_FILE}")
     print(f"   书籍详情 {BOOKINFO_FILE}")
