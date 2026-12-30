@@ -333,7 +333,8 @@ def sync_bookinfo(
     fetched_count = 0
     cached_count = 0
     result_books: dict[str, Any] = {}
-    for book_id in book_ids:
+    total = len(book_ids)
+    for index, book_id in enumerate(book_ids, start=1):
         cached = previous_books.get(book_id)
         if cached:
             result_books[book_id] = cached
@@ -346,6 +347,8 @@ def sync_bookinfo(
         info["fetched_at"] = int(time.time())
         result_books[book_id] = info
         fetched_count += 1
+        if fetched_count % 25 == 0:
+            print(f"   … 已抓 {fetched_count} 本 (第 {index}/{total} 本)")
 
     print(f"   ✓ 读取 {fetched_count} 本, 缓存复用 {cached_count} 本")
     return {"fetched_at": int(time.time()), "books": result_books}
@@ -438,7 +441,8 @@ def sync_readinfo(
     all_ids = list(notebook_by_id) + [
         book_id for book_id in shelf_by_id if book_id not in notebook_by_id
     ]
-    for book_id in all_ids:
+    total = len(all_ids)
+    for index, book_id in enumerate(all_ids, start=1):
         stamp = readinfo_stamp(notebook_by_id.get(book_id), shelf_by_id.get(book_id))
         cached = previous_books.get(book_id)
         if cached and cached.get("stamp") == stamp:
@@ -453,6 +457,8 @@ def sync_readinfo(
         info["fetched_at"] = int(time.time())
         result_books[book_id] = info
         fetched_count += 1
+        if fetched_count % 25 == 0:
+            print(f"   … 已抓 {fetched_count} 本 (第 {index}/{total} 本)")
 
     print(f"   ✓ 读取 {fetched_count} 本, 缓存复用 {cached_count} 本")
     return {"fetched_at": int(time.time()), "books": result_books}

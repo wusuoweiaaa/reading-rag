@@ -199,7 +199,8 @@ def publish_books(
     books = _filter_books(dataset["books"], options.only_books, options.limit)
     # 年份 的 select 值必须与选项名一致（选项名里带数量），所以整份数据集算一次映射
     year_names = year_name_map(dataset["books"])
-    for book in books:
+    total = len(books)
+    for index, book in enumerate(books, start=1):
         book_id = str(book.get("bookId") or "")
         title = book.get("title") or "未知书名"
         blocks = build_book_blocks(
@@ -224,13 +225,13 @@ def publish_books(
             continue
         if options.dry_run:
             counters[action] += 1
-            print(f"  [dry-run] {action} 《{title}》(blocks={len(blocks)})")
+            print(f"  [dry-run] {action} 《{title}》({index}/{total})")
             continue
         try:
             page_id = _apply_book(client, options, entry, page)
         except NOTION_ERRORS as error:
             counters["failed"] += 1
-            print(f"  ❌ 《{title}》 失败: {error}")
+            print(f"  ❌ 《{title}》 失败 ({index}/{total}): {error}")
             continue
         state[book_id] = {
             "pageId": page_id,
@@ -240,7 +241,7 @@ def publish_books(
         }
         write_json_atomic(options.map_path, state, indent=2)
         counters[action] += 1
-        print(f"  {'🆕' if action == 'created' else '✏️'} 《{title}》 {action}")
+        print(f"  {'🆕' if action == 'created' else '✏️'} 《{title}》 {action} ({index}/{total})")
     return counters
 
 

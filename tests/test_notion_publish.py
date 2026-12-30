@@ -270,6 +270,22 @@ def test_publish_books_respects_limit(tmp_path: Path) -> None:
     assert len(client.pages_created) == 1
 
 
+def test_publish_books_prints_progress_index(tmp_path: Path, capsys: Any) -> None:
+    """发布日志带 (当前/总数)，方便看跑到哪了。"""
+    client = FakeClient()
+    options = _options(tmp_path)
+    dataset = _dataset(
+        books=[make_book(book_id="1001"), make_book(book_id="2002", title="另一本书")],
+        thoughts={},
+    )
+
+    publish_books(client, dataset, options, {})
+
+    output = capsys.readouterr().out
+    assert "(1/2)" in output
+    assert "(2/2)" in output
+
+
 def test_publish_books_dry_run_does_not_call_notion(tmp_path: Path) -> None:
     """--dry-run 不发请求、不写状态文件。"""
     options = _options(tmp_path, dry_run=True)
