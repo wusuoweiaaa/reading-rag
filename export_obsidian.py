@@ -247,9 +247,21 @@ def bookshelf_markdown(books: list[dict[str, Any]], folder: str) -> str:
 ```dataviewjs
 const source = '"{source}"';
 const tabs = ["全部", "已读", "在读", "想读"];
-const all = dv.pages(source)
-  .array()
-  .sort((a, b) => (b.\u6700\u540e\u9605\u8bfb?.valueOf?.() ?? 0) - (a.\u6700\u540e\u9605\u8bfb?.valueOf?.() ?? 0));
+// frontmatter 里「最后阅读」是 "2024-05-18 01:29" 这样的字符串，Dataview 不一定
+// 当日期解析，所以这里手动转成毫秒再比较；没有记录（null）的排在最后。
+function readMillis(page) {{
+  const raw = page["最后阅读"];
+  if (!raw) return 0;
+  if (typeof raw.toMillis === "function") return raw.toMillis();
+  const millis = Date.parse(String(raw).replace(" ", "T"));
+  return Number.isNaN(millis) ? 0 : millis;
+}}
+
+const all = dv.pages(source).array().sort((a, b) => {{
+  const diff = readMillis(b) - readMillis(a);
+  if (diff !== 0) return diff;
+  return String(a["书名"] ?? "").localeCompare(String(b["书名"] ?? ""));
+}});
 let current = tabs[0];
 
 const root = dv.el("div", "", {{ cls: "wb-wrap" }});

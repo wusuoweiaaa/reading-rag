@@ -160,6 +160,15 @@ def test_bookshelf_markdown_is_card_dashboard() -> None:
     assert "wb-bar-fill" in text
 
 
+def test_bookshelf_markdown_sorts_by_last_read() -> None:
+    """卡片墙按「最后阅读」倒序：frontmatter 里是字符串，要手动解析成毫秒。"""
+    text = exp.bookshelf_markdown([make_book()], "微信读书")
+
+    assert "function readMillis(page)" in text
+    assert 'Date.parse(String(raw).replace(" ", "T"))' in text
+    assert "const diff = readMillis(b) - readMillis(a);" in text
+
+
 def test_export_writes_css_snippet_even_without_obsidian_dir(tmp_path: Path) -> None:
     """vault 还是空仓库（没有 .obsidian）时也写入卡片墙样式，这样仓库能带上样式。"""
     vault = tmp_path / "vault"
