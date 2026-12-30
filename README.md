@@ -7,7 +7,8 @@
 1. `uv run python weread_official_sync.py`：抓划线/想法/阅读统计/书架 → 原始 json
 2. `uv run python normalize.py`：规整成 `notes.json`（RAG 用）和 `data/*.json`（分层数据）
 3. `uv run python notion_publish.py`：发布到 Notion（按内容 hash 幂等）
-4. `uv run python ingest.py` / `ask.py`：RAG（需先 ingest 到 chroma）
+4. `uv run python export_obsidian.py --vault <vault目录>`：导出 Obsidian 笔记（有笔记的书写成 md + 卡片墙书架页）
+5. `uv run python ingest.py` / `ask.py`：RAG（需先 ingest 到 chroma）
 
 ## Notion 首次配置
 
@@ -33,6 +34,24 @@
    uv run python notion_publish.py --dry-run   # 先看计划，不发请求
    uv run python notion_publish.py
    ```
+
+## Obsidian 多设备同步（免费，替代 Obsidian Sync）
+
+思路：服务器每天把 md 导出到一个 git 仓库并 push，设备端用 obsidian-git 自动 pull。
+
+1. 建一个**私有**仓库当 vault（如 `reading-vault`），并给服务器配 deploy key（带写权限）
+2. 服务器：
+
+   ```bash
+   git clone git@github-reading-vault:<你>/reading-vault.git ~/obsidian-vault
+   cd ~/obsidian-vault && git config user.name "reading-rag" && git config user.email "reading-rag@users.noreply.github.com"
+   ```
+
+3. 手动跑一次 `./scripts/obsidian_sync.sh`（导出 → commit → push）；之后它会自动跟着 `scripts/run_pipeline.sh` 每天跑
+4. 设备端 clone 该仓库作为 vault（或子目录）+ 装 `obsidian-git` 插件（打开时 pull）
+
+要求：Obsidian 里装 `Dataview` 插件并开启 *Enable JavaScript Queries*（书架页是 dataviewjs 卡片墙）；
+`设置 → 外观 → CSS 代码片段` 里启用 `wechat-books`（导出时自动写入 `.obsidian/snippets/`）。
 
 ## 定时自动跑（macOS launchd）
 

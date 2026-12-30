@@ -18,4 +18,6 @@ echo "===== $(date '+%Y-%m-%d %H:%M:%S') 开始 ====="
 uv run --no-sync python weread_official_sync.py
 uv run --no-sync python normalize.py
 uv run --no-sync python notion_publish.py
+# Obsidian：导到 vault 仓库并 push（没配 vault 仓库时脚本自己跳过）
+./scripts/obsidian_sync.sh
 echo "===== $(date '+%Y-%m-%d %H:%M:%S') 完成 ====="
