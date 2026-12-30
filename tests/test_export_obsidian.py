@@ -114,9 +114,9 @@ def test_export_writes_files_and_is_idempotent(tmp_path: Path) -> None:
     first = exp.export(vault, "微信读书", data_dir)
     second = exp.export(vault, "微信读书", data_dir)
 
-    assert first["written"] == 2  # 一本书 + 书架.md
+    assert first["written"] == 3  # 一本书 + 书架.md + CSS 片段
     assert second["written"] == 0
-    assert second["skipped"] == 2
+    assert second["skipped"] == 3
     assert (vault / "微信读书" / "书架.md").exists()
     book_files = list((vault / "微信读书" / "书籍").glob("*.md"))
     assert [path.name for path in book_files] == ["测试书.md"]
@@ -160,10 +160,9 @@ def test_bookshelf_markdown_is_card_dashboard() -> None:
     assert "wb-bar-fill" in text
 
 
-def test_export_writes_css_snippet_when_obsidian_dir_exists(tmp_path: Path) -> None:
-    """vault 里有 .obsidian/snippets 时一并写入卡片墙样式片段。"""
+def test_export_writes_css_snippet_even_without_obsidian_dir(tmp_path: Path) -> None:
+    """vault 还是空仓库（没有 .obsidian）时也写入卡片墙样式，这样仓库能带上样式。"""
     vault = tmp_path / "vault"
-    (vault / ".obsidian" / "snippets").mkdir(parents=True)
     data_dir = tmp_path / "data"
     _write_data_dir(data_dir)
 

@@ -425,10 +425,12 @@ def export(
     else:
         skipped += 1
 
-    # 卡片墙样式：写进 vault 的 CSS 片段目录（需在设置里手动启用一次）
+    # 卡片墙样式：写进 vault 的 CSS 片段目录（目录不存在就建；需在设置里启用一次）
     snippets_dir = vault_dir / ".obsidian" / "snippets"
-    if snippets_dir.exists() and write_if_changed(snippets_dir / STYLE_NAME, style_snippet()):
+    if write_if_changed(snippets_dir / STYLE_NAME, style_snippet()):
         written += 1
+    else:
+        skipped += 1
 
     # 清掉上次导出过、这次不存在的文件（书被删了/改名了）
     removed = 0
