@@ -27,7 +27,22 @@ DATA_DIR = Path("data")
 MANIFEST_NAME = "_export_manifest.json"
 BOOKS_SUBDIR = "书籍"
 BOOKSHELF_NAME = "书架"
+STYLE_NAME = "wechat-books.css"
 ILLEGAL_CHARS = re.compile(r'[\\/:*?"<>|#^\[\]\n\r\t]')
+
+
+def has_notes(book: dict[str, Any]) -> bool:
+    """这本书是否有笔记（划线或想法）；没有的就不同步。
+
+    Args:
+        book: data/books.json 里的一条记录。
+
+    Returns:
+        True 表示有笔记。
+    """
+    if book.get("hasNotes"):
+        return True
+    return (book.get("highlightCount") or 0) > 0 or (book.get("thoughtCount") or 0) > 0
 
 
 def yaml_scalar(value: Any) -> str:
@@ -212,47 +227,124 @@ def book_markdown(
 
 
 def bookshelf_markdown(books: list[dict[str, Any]], folder: str) -> str:
-    """生成书架索引页（Dataview 查询：按年份分组 + 状态筛选 + 进度）。
+    """生成书架页：DataviewJS 卡片墙（封面/标题/状态/进度条/时长 + 状态切换）。
+
+    需要 Obsidian 装了 Dataview 插件并开启「Enable JavaScript Queries」；
+    卡片样式由导出的 CSS 片段（设置 → 外观 → CSS 代码片段）提供。
 
     Args:
-        books: data/books.json 的内容。
-        folder: vault 里的子目录名（用在 Dataview 的 FROM 里）。
+        books: 要展示的书（已过滤）。
+        folder: vault 里的子目录名。
 
     Returns:
-        索引页 Markdown 内容。
+        书架页 Markdown 内容。
     """
-    source = f'{folder}/{BOOKS_SUBDIR}'
-    return f"""# 书架
+    source = f"{folder}/{BOOKS_SUBDIR}"
+    return f'''# 书架
 
-共 {len(books)} 本（数据来自 reading-rag 自动导出）。
+共 {len(books)} 本有笔记的书（自动导出，勿手改）。
 
-## 按年份
+```dataviewjs
+const source = '"{source}"';
+const tabs = ["全部", "已读", "在读", "想读"];
+const all = dv.pages(source)
+  .array()
+  .sort((a, b) => (b.\u6700\u540e\u9605\u8bfb?.valueOf?.() ?? 0) - (a.\u6700\u540e\u9605\u8bfb?.valueOf?.() ?? 0));
+let current = tabs[0];
 
-```dataview
-TABLE 状态, 阅读进度, 阅读时长, 综合评分, 最后阅读
-FROM "{source}"
-SORT 最后阅读 DESC
-GROUP BY 年份
+const root = dv.el("div", "", {{ cls: "wb-wrap" }});
+const tabBar = root.createDiv({{ cls: "wb-tabs" }});
+const grid = root.createDiv({{ cls: "wb-grid" }});
+
+function draw() {{
+  grid.empty();
+  const list = current === "全部" ? all : all.filter((p) => p.状态 === current);
+  if (!list.length) {{
+    grid.createDiv({{ cls: "wb-empty", text: "这里还没有书" }});
+    return;
+  }}
+  for (const p of list) {{
+    const card = grid.createDiv({{ cls: "wb-card" }});
+    const cover = p.封面 ? String(p.封面) : "";
+    if (cover) card.createEl("img", {{ attr: {{ src: cover }}, cls: "wb-cover" }});
+    card.createEl("a", {{
+      text: String(p.书名 ?? p.file.name),
+      cls: "wb-title internal-link",
+      href: p.file.path,
+    }});
+    card.createDiv({{ cls: "wb-pill wb-pill-" + String(p.状态 ?? ""), text: String(p.状态 ?? "") }});
+    const pct = Number(p.阅读进度 ?? 0);
+    const row = card.createDiv({{ cls: "wb-progress" }});
+    row.createSpan({{ cls: "wb-pct", text: `${{pct}}%` }});
+    const bar = row.createDiv({{ cls: "wb-bar" }});
+    const fill = bar.createDiv({{ cls: "wb-bar-fill" }});
+    fill.style.width = `${{pct}}%`;
+    const meta = [p.阅读时长, p.综合评分 ? `★ ${{p.综合评分}}` : null]
+      .filter(Boolean)
+      .join(" ｜ ");
+    if (meta) card.createDiv({{ cls: "wb-meta", text: meta }});
+  }}
+}}
+
+for (const name of tabs) {{
+  const btn = tabBar.createEl("button", {{ text: name, cls: "wb-tab" }});
+  if (name === current) btn.addClass("is-active");
+  btn.onclick = () => {{
+    current = name;
+    for (const other of tabBar.querySelectorAll(".wb-tab")) other.removeClass("is-active");
+    btn.addClass("is-active");
+    draw();
+  }};
+}}
+
+draw();
 ```
+'''
 
-## 在读
 
-```dataview
-LIST
-FROM "{source}"
-WHERE 状态 = "在读"
-SORT 最后阅读 DESC
-```
+def style_snippet() -> str:
+    """书架卡片墙的 CSS 片段内容（写进 vault 的 .obsidian/snippets/）。
 
-## 想读
-
-```dataview
-LIST
-FROM "{source}"
-WHERE 状态 = "想读"
-SORT 最后阅读 DESC
-```
+    Returns:
+        CSS 文本。
+    """
+    return """.wb-wrap { --wb-border: #e5e5e5; --wb-radius: 8px; }
+.wb-tabs { display: flex; gap: 6px; margin: 8px 0 14px; }
+.wb-tab {
+  border: 1px solid var(--wb-border); background: transparent; color: inherit;
+  border-radius: 999px; padding: 3px 12px; cursor: pointer; font-size: 13px;
+}
+.wb-tab.is-active { background: var(--background-modifier-hover); font-weight: 600; }
+.wb-grid {
+  display: grid; gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+}
+.wb-card {
+  border: 1px solid var(--wb-border); border-radius: var(--wb-radius);
+  padding: 10px; display: flex; flex-direction: column; gap: 6px;
+  transition: box-shadow 0.15s ease;
+}
+.wb-card:hover { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); }
+.wb-cover {
+  width: 100%; height: 180px; object-fit: cover;
+  border-radius: 4px; background: var(--background-secondary);
+}
+.wb-title { font-weight: 600; font-size: 14px; line-height: 1.3; }
+.wb-pill {
+  align-self: flex-start; font-size: 11px; border-radius: 999px; padding: 1px 8px;
+  background: var(--background-secondary);
+}
+.wb-pill-已读 { background: #d9efd9; color: #1c6734; }
+.wb-pill-在读 { background: #d6e7f5; color: #1a5b8a; }
+.wb-pill-想读 { background: #e7e7e7; color: #5a5a5a; }
+.wb-progress { display: flex; align-items: center; gap: 6px; }
+.wb-pct { font-size: 12px; color: var(--text-muted); min-width: 34px; }
+.wb-bar { flex: 1; height: 6px; border-radius: 999px; background: var(--background-secondary); overflow: hidden; }
+.wb-bar-fill { height: 100%; background: #2b7a4b; border-radius: 999px; }
+.wb-meta { font-size: 12px; color: var(--text-muted); }
+.wb-empty { color: var(--text-muted); font-size: 13px; }
 """
+
 
 
 def write_if_changed(path: Path, content: str) -> bool:
@@ -272,13 +364,19 @@ def write_if_changed(path: Path, content: str) -> bool:
     return True
 
 
-def export(vault_dir: Path, folder: str, data_dir: Path) -> dict[str, int]:
-    """把 data/ 导出到 Obsidian vault。
+def export(
+    vault_dir: Path,
+    folder: str,
+    data_dir: Path,
+    include_empty: bool = False,
+) -> dict[str, int]:
+    """把 data/ 导出到 Obsidian vault（默认只导有笔记的书）。
 
     Args:
         vault_dir: Obsidian vault 根目录。
         folder: vault 里的子目录名。
         data_dir: 分层数据目录（含 books/highlights/thoughts.json）。
+        include_empty: True 时连没笔记的书一起导（默认跳过）。
 
     Returns:
         统计：{"written": n, "skipped": n, "removed": n}。
@@ -286,6 +384,9 @@ def export(vault_dir: Path, folder: str, data_dir: Path) -> dict[str, int]:
     books = read_json(data_dir / "books.json") or []
     highlights = read_json(data_dir / "highlights.json") or []
     thoughts = read_json(data_dir / "thoughts.json") or []
+
+    if not include_empty:
+        books = [book for book in books if has_notes(book)]
 
     highlights_by_book: dict[str, list[dict[str, Any]]] = {}
     for highlight in highlights:
@@ -324,6 +425,11 @@ def export(vault_dir: Path, folder: str, data_dir: Path) -> dict[str, int]:
     else:
         skipped += 1
 
+    # 卡片墙样式：写进 vault 的 CSS 片段目录（需在设置里手动启用一次）
+    snippets_dir = vault_dir / ".obsidian" / "snippets"
+    if snippets_dir.exists() and write_if_changed(snippets_dir / STYLE_NAME, style_snippet()):
+        written += 1
+
     # 清掉上次导出过、这次不存在的文件（书被删了/改名了）
     removed = 0
     for relative in set(previous_files) - set(current_files):
@@ -346,8 +452,9 @@ def main() -> None:
     parser.add_argument("--vault", required=True, help="Obsidian vault 根目录")
     parser.add_argument("--folder", default="微信读书", help="vault 内的子目录名")
     parser.add_argument("--data-dir", default=str(DATA_DIR), help="分层数据目录")
+    parser.add_argument("--all", action="store_true", help="连没笔记的书一起导出")
     args = parser.parse_args()
-    export(Path(args.vault), args.folder, Path(args.data_dir))
+    export(Path(args.vault), args.folder, Path(args.data_dir), include_empty=args.all)
 
 
 if __name__ == "__main__":

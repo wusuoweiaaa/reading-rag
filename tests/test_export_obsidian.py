@@ -122,6 +122,58 @@ def test_export_writes_files_and_is_idempotent(tmp_path: Path) -> None:
     assert [path.name for path in book_files] == ["测试书.md"]
 
 
+def test_export_skips_books_without_notes(tmp_path: Path) -> None:
+    """默认只导有笔记的书；--all（include_empty）才把没笔记的也导出来。"""
+    vault = tmp_path / "vault"
+    data_dir = tmp_path / "data"
+    _write_data_dir(
+        data_dir,
+        books=[
+            make_book(book_id="1001", title="有笔记"),
+            make_book(
+                book_id="2002",
+                title="没笔记",
+                has_notes=False,
+                highlight_count=0,
+                thought_count=0,
+            ),
+        ],
+        highlights=[],
+    )
+
+    exp.export(vault, "微信读书", data_dir)
+    names = sorted(path.name for path in (vault / "微信读书" / "书籍").glob("*.md"))
+    assert names == ["有笔记.md"]
+
+    exp.export(vault, "微信读书", data_dir, include_empty=True)
+    names = sorted(path.name for path in (vault / "微信读书" / "书籍").glob("*.md"))
+    assert names == ["有笔记.md", "没笔记.md"]
+
+
+def test_bookshelf_markdown_is_card_dashboard() -> None:
+    """书架页是 DataviewJS 卡片墙：含状态切换按钮和进度条骨架。"""
+    text = exp.bookshelf_markdown([make_book()], "微信读书")
+
+    assert "```dataviewjs" in text
+    assert 'const tabs = ["全部", "已读", "在读", "想读"]' in text
+    assert "wb-card" in text
+    assert "wb-bar-fill" in text
+
+
+def test_export_writes_css_snippet_when_obsidian_dir_exists(tmp_path: Path) -> None:
+    """vault 里有 .obsidian/snippets 时一并写入卡片墙样式片段。"""
+    vault = tmp_path / "vault"
+    (vault / ".obsidian" / "snippets").mkdir(parents=True)
+    data_dir = tmp_path / "data"
+    _write_data_dir(data_dir)
+
+    exp.export(vault, "微信读书", data_dir)
+
+    snippet = vault / ".obsidian" / "snippets" / exp.STYLE_NAME
+    assert snippet.exists()
+    assert ".wb-card" in snippet.read_text(encoding="utf-8")
+
+
 def test_export_removes_stale_files_from_manifest(tmp_path: Path) -> None:
     """上次导出过、这次数据里没有的书，文件会被删掉。"""
     vault = tmp_path / "vault"
